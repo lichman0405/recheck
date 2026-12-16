@@ -211,3 +211,17 @@ uv run --offline python tests/p41_evidence_runner.py \
 ```
 
 `@pytest.mark.dagmem` tests fail instead of skipping when the binary is absent.
+
+## Training Admission & Data Lineage (P6.1)
+
+`recheck.training` pins the `prime-rl` + compatible `verifiers` training stack,
+freezes the `prime_rl_recheck_v1.toml` training configuration, enforces strict
+whole-group admission with nine structured quarantine reason codes and
+per-family rejection-rate monitoring, and provides a SQLite WAL lineage store
+with backward trace to raw events, upstream evidence revocation propagation
+and a hard checkpoint release gate (`RECHECK_E_LINEAGE_TAINTED`). See
+`docs/TRAINING_ADMISSION_V1.md` and run:
+
+```bash
+uv run --offline python -m recheck.training.p61_audit --out-dir <dir>
+```

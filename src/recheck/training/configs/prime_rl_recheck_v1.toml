@@ -1,0 +1,60 @@
+schema_version = "recheck.training.prime_rl_recheck.v1"
+config_id = "prime_rl_recheck_v1"
+target_stage = "P6.2"
+
+[stack]
+prime_rl_repo = "https://github.com/PrimeIntellect-ai/prime-rl"
+prime_rl_commit = "ff2c42a4d7de570812395237faf840e39b420535"
+prime_rl_version = "0.12.0"
+verifiers_commit = "38dedcf463855636bc79bbcc25d0101cf45a6b84"
+verifiers_version = "0.5.2.dev29"
+verifiers_wheel_sha256 = "182d43c2a183e61c00e229392b5f33935ac90b3038bbd093669597853caae7bf"
+python_version = "3.12"
+
+[compatibility]
+prime_rl_verifiers_requirement = "verifiers[harbor]>=0.5.1"
+prime_rl_verifiers_submodule_commit = "0f8c7f7fdee1863b30fff837f3871caae5c0a02c"
+verifiers_pin_descendant_of_submodule = true
+harbor_extra_pinned = "0.24.0"
+prime_rl_python_requirement = "~=3.12.0"
+
+[hardware]
+target_host_alias = "work-server"
+gpu_count = 8
+gpu_model = "NVIDIA RTX 3090"
+gpu_vram_gb = 24
+target_nodes = 1
+
+[model]
+base_model = "Qwen/Qwen2.5-1.5B-Instruct"
+open_weights = true
+policy_model_id = "Qwen/Qwen2.5-1.5B-Instruct"
+renderer_version = "prime-rl-renderer-qwen2.5-v1"
+
+[policy]
+policy_version = "recheck-policy-v1"
+policy_checkpoint_id = "Qwen/Qwen2.5-1.5B-Instruct@base"
+
+[train]
+mode = "rl"
+max_steps = 1
+seq_len = 1024
+batch_size = 4
+group_size = 4
+learning_rate = 1.0e-6
+shared_writable_memory = false
+isolated_branch_per_rollout = true
+allowed_splits = ["train"]
+trajectory_source = "native_policy_sampling"
+read_raw_precision_stream = true
+json_traces_audit_only = true
+precision_source = "raw_stream"
+whole_group_drop_on_any_invalid = true
+reward_min = 0.0
+reward_max = 1.0
+reward_tolerance = 1.0e-9
+mask_roles_excluded = ["system", "user", "tool", "template", "reviewer"]
+required_sampled_role = "assistant_sampled"
+observation_scope_required = "full"
+require_immutable_tool_receipts = true
+require_tool_operations_resolved = true
