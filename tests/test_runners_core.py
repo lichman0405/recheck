@@ -656,3 +656,35 @@ def test_solver_tmp_dir_skips_forbidden_temp_base(
         assert tmp_dir.is_dir()
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_solver_tmp_dir_tolerates_permission_errors_and_never_uses_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger_root = tmp_path / "ledgers"
+    nested_temp = ledger_root / "solver_tmp_base"
+    nested_temp.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(nested_temp))
+
+    original_is_dir = Path.is_dir
+
+    def restricted_is_dir(self: Path) -> bool:
+        if str(self) in {"/var/tmp", "/private/var/tmp"}:
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return original_is_dir(self)
+
+    def forbidden_home(*args: object, **kwargs: object) -> Path:
+        raise AssertionError("Path.home() must not be consulted")
+
+    monkeypatch.setattr(Path, "is_dir", restricted_is_dir)
+    monkeypatch.setattr(Path, "home", classmethod(forbidden_home))
+
+    tmp_dir = create_isolated_solver_tmp_dir("ld_sandbox", forbidden_roots=(ledger_root,))
+    try:
+        assert tmp_dir.is_dir()
+        assert tmp_dir.name.startswith("recheck-solver-ld_sandbox-")
+        assert tmp_dir.parent.resolve() == Path("/tmp").resolve()
+        assert not paths_overlap(tmp_dir, ledger_root)
+        assert tmp_dir.parent != ledger_root
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -106,7 +106,12 @@ pinned to `NullHarnessConfig(id="null")` on `SubprocessConfig`.
 2. Allocates the solver `TMPDIR` via `create_isolated_solver_tmp_dir` in a
    fresh temporary directory outside (and with no ancestor/descendant or
    sibling relationship to) `ledger_root`, `ledger_dir` and
-   `private_store_root`. The directory is exposed to solver runtimes only via
+   `private_store_root`. Candidate bases are tried in order
+   `[tempfile.gettempdir(), "/tmp", "/var/tmp"]` (never `$HOME`); bases that
+   equal or lie inside a forbidden root are skipped, and any `OSError`
+   (including `PermissionError` in restricted sandboxes) while resolving or
+   creating a candidate base is skipped so the next candidate is attempted.
+   The directory is exposed to solver runtimes only via
    `Task.runtime_env()["TMPDIR"]`, is scanned for private markers in
    `Task.finalize` during each interaction close, and is removed in the Env
    `run()` cleanup after both rollouts finish. The private grader sidecar

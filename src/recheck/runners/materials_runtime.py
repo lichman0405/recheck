@@ -274,29 +274,28 @@ def create_isolated_solver_tmp_dir(
     """
 
     forbidden = [Path(root).resolve() for root in forbidden_roots if root]
-    candidates: list[str | None] = [None, "/var/tmp", "/tmp"]
-    home = Path.home()
-    if home.is_dir():
-        candidates.append(str(home))
+    candidates: list[str | None] = [None, "/tmp", "/var/tmp"]
     seen: set[Path] = set()
     for base in candidates:
-        base_path = Path(tempfile.gettempdir() if base is None else base)
         try:
+            base_path = Path(tempfile.gettempdir() if base is None else base)
             resolved_base = base_path.resolve()
+            if resolved_base in seen or not resolved_base.is_dir():
+                continue
         except OSError:
             continue
-        if resolved_base in seen or not resolved_base.is_dir():
+        if any(resolved_base == root or root in resolved_base.parents for root in forbidden):
             continue
         seen.add(resolved_base)
-        if any(paths_overlap(resolved_base, root) for root in forbidden):
-            continue
         try:
             candidate = Path(
                 tempfile.mkdtemp(prefix=f"recheck-solver-{ledger_id}-", dir=base)
             )
         except OSError:
             continue
-        if not any(paths_overlap(candidate, root) for root in forbidden):
+        if not any(paths_overlap(candidate, root) for root in forbidden) and all(
+            candidate.parent != root for root in forbidden
+        ):
             return candidate
         shutil.rmtree(candidate, ignore_errors=True)
     raise RuntimeError("unable to create isolated solver temp directory")
