@@ -303,8 +303,161 @@ def test_budget_guard_aborts_before_extra_call_after_spend() -> None:
     assert guard.calls_completed == 1
     assert guard.hard_stopped is True
     status = guard.status()
-    assert status["under_hard_stop"] is True
+    assert status["hard_stopped"] is True
+    assert status["under_hard_stop"] is False
     assert status["remaining_budget_usd"] == pytest.approx(0.01)
+
+
+def test_budget_guard_under_hard_stop_boolean_both_states() -> None:
+    # Under cap: hard_stopped=False -> under_hard_stop=True.
+    guard = BudgetGuard(
+        hard_stop_budget_usd=10.0,
+        estimated_cost_per_call_usd=0.05,
+        num_episodes=1,
+        calls_per_episode=2,
+    )
+    ticket = guard.begin_call(label="ok", arm="arm_a")
+    assert ticket is not None
+    guard.finish_call(
+        ticket, cost_usd=0.10, rate_estimate_usd=0.02, provider_reported_usd=0.10, arm="arm_a"
+    )
+    under_cap = guard.status()
+    assert under_cap["hard_stopped"] is False
+    assert under_cap["under_hard_stop"] is True
+
+    # After hard stop: hard_stopped=True -> under_hard_stop=False.
+    stopped = BudgetGuard(
+        hard_stop_budget_usd=0.001,
+        estimated_cost_per_call_usd=0.02,
+        num_episodes=1,
+        calls_per_episode=2,
+    )
+    assert stopped.begin_call(label="blocked") is None
+    after_stop = stopped.status()
+    assert after_stop["hard_stopped"] is True
+    assert after_stop["under_hard_stop"] is False
+
+
+def test_budget_guard_additive_cost_accounting_mixed_sources() -> None:
+    guard = BudgetGuard(
+        hard_stop_budget_usd=10.0,
+        estimated_cost_per_call_usd=0.02,
+        num_episodes=2,
+        calls_per_episode=2,
+    )
+    # Call 1: provider_reported USD.
+    t1 = guard.begin_call(label="provider", arm="claude__dagmem")
+    assert t1 is not None
+    guard.finish_call(
+        t1,
+        cost_usd=0.25,
+        rate_estimate_usd=0.04,
+        provider_reported_usd=0.25,
+        arm="claude__dagmem",
+    )
+    # Call 2: rate_estimate only (no provider USD).
+    t2 = guard.begin_call(label="rate-only", arm="codex__dagmem")
+    assert t2 is not None
+    guard.finish_call(
+        t2,
+        cost_usd=0.06,
+        rate_estimate_usd=0.06,
+        provider_reported_usd=None,
+        arm="codex__dagmem",
+    )
+    status = guard.status()
+    assert status["provider_reported_cost_usd"] == pytest.approx(0.25)
+    assert status["rate_estimate_only_cost_usd"] == pytest.approx(0.06)
+    assert status["spent_usd"] == pytest.approx(0.31)
+    assert status["all_calls_rate_estimate_reference_usd"] == pytest.approx(0.10)
+    assert status["total_rate_estimate_usd"] == pytest.approx(0.10)
+    assert status["provider_reported_calls"] == 1
+    assert status["rate_estimate_calls"] == 1
+    assert abs(
+        (status["provider_reported_cost_usd"] + status["rate_estimate_only_cost_usd"])
+        - status["spent_usd"]
+    ) < 1e-5
+    assert status["under_hard_stop"] is True
+
+
+def test_aggregate_usage_cost_additive_accounting_identity() -> None:
+    provider = compute_call_cost(
+        {"input_tokens": 1000, "output_tokens": 500, "total_cost_usd": 0.123}
+    )
+    rate_a = compute_call_cost({"input_tokens": 2000, "output_tokens": 1000})
+    rate_b = compute_call_cost({"input_tokens": 500, "output_tokens": 250})
+    aggregate = analysis.aggregate_usage_cost([provider, rate_a, rate_b])
+    assert aggregate["cost_source"] == "mixed"
+    assert aggregate["provider_reported_cost_usd"] == pytest.approx(provider["cost_usd"])
+    assert aggregate["rate_estimate_only_cost_usd"] == pytest.approx(
+        rate_a["cost_usd"] + rate_b["cost_usd"]
+    )
+    assert aggregate["all_calls_rate_estimate_reference_usd"] == pytest.approx(
+        provider["rate_estimate_usd"] + rate_a["rate_estimate_usd"] + rate_b["rate_estimate_usd"]
+    )
+    assert (
+        abs(
+            (aggregate["provider_reported_cost_usd"] + aggregate["rate_estimate_only_cost_usd"])
+            - aggregate["cost_usd"]
+        )
+        < 1e-5
+    )
+    assert aggregate["provider_reported_calls"] == 1
+    assert aggregate["rate_estimate_calls"] == 2
+
+
+def test_render_budget_section_exact_additive_and_reference_numbers() -> None:
+    money = {"provider_reported_cost_usd": 20.793484, "rate_estimate_only_cost_usd": 0.697999}
+    total = money["provider_reported_cost_usd"] + money["rate_estimate_only_cost_usd"]
+    report = {
+        "status": "completed",
+        "hard_stop_budget_usd": 45.0,
+        "hard_stop_policy": "before dispatch cap",
+        "hard_stop_triggered": False,
+        "guard_status": {"hard_stopped": False, "under_hard_stop": True},
+        "pre_run_cost_estimate": {
+            "formula": "num_episodes * calls_per_episode * estimated_cost_per_call_usd",
+            "num_episodes": 183,
+            "calls_per_episode": 2,
+            "estimated_cost_per_call_usd": 0.06,
+            "pre_run_cost_estimate_usd": 21.96,
+            "total_calls_estimate": 366,
+        },
+        "pricing": {"cost_formula": "cost formula text"},
+        "actual": {
+            "total_episodes_evaluated": 180,
+            "auxiliary_episodes_evaluated": 3,
+            "total_calls_completed": 366,
+            "total_cost_usd": round(total, 6),
+            "provider_reported_cost_usd": 20.793484,
+            "rate_estimate_only_cost_usd": 0.697999,
+            "all_calls_rate_estimate_reference_usd": 3.512689,
+            "provider_reported_calls": 219,
+            "rate_estimate_calls": 147,
+            "remaining_budget_usd": 23.508517,
+            "max_single_call_usd": 0.293106,
+            "total_tokens": 11389387,
+            "total_input_tokens": 5907728,
+            "total_output_tokens": 403003,
+            "total_cache_read_tokens": 6966272,
+            "total_cache_creation_tokens": 0,
+            "total_latency_s": 2171.65742,
+            "under_hard_stop": True,
+            "per_harness": {
+                "claude": {"episodes": 109, "cost_usd": 20.735632, "tokens": 8584432}
+            },
+        },
+    }
+    rendered = runner_mod.render_budget_and_cost_section(report)
+    assert "$20.793484 + $0.697999 = $21.491483" in rendered
+    assert "all_calls_rate_estimate_reference_usd" in rendered
+    assert "$3.512689" in rendered
+    assert "under_hard_stop=True" in rendered
+    # Inconsistent additive numbers must be rejected by the renderer.
+    broken = json.loads(json.dumps(report))
+    broken["actual"]["rate_estimate_only_cost_usd"] = 3.512689
+    with pytest.raises(ValueError):
+        runner_mod.render_budget_and_cost_section(broken)
 
 
 def test_budget_guard_hard_stop_inside_sweep_executes_zero_calls(tmp_path: Path) -> None:
@@ -339,6 +492,13 @@ def test_budget_guard_hard_stop_inside_sweep_executes_zero_calls(tmp_path: Path)
     assert budget["status"] == "hard_budget_stopped"
     assert budget["hard_stop_triggered"] is True
     assert budget["actual"]["total_calls_completed"] == 0
+    # Hard stop reached -> NOT under hard stop in both guard_status and actual.
+    assert budget["guard_status"]["hard_stopped"] is True
+    assert budget["guard_status"]["under_hard_stop"] is False
+    assert budget["actual"]["under_hard_stop"] is False
+    assert budget["actual"]["rate_estimate_only_cost_usd"] == 0.0
+    assert budget["actual"]["provider_reported_cost_usd"] == 0.0
+    assert budget["actual"]["all_calls_rate_estimate_reference_usd"] == 0.0
 
 
 def test_usage_cost_extraction_provider_and_rate_sources() -> None:

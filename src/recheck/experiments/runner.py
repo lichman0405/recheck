@@ -66,6 +66,7 @@ from recheck.experiments.budget import (
     DEFAULT_HARD_STOP_BUDGET_USD,
     RATE_CARD_USD_PER_MILLION_TOKENS,
     BudgetGuard,
+    aggregate_call_costs_for_accounting,
     aggregate_usage_cost,
     compute_call_cost,
 )
@@ -1929,6 +1930,17 @@ def run_sweep(
         hb["cost_usd"] = round(hb["cost_usd"] + float(cost_obj.get("cost_usd", 0.0)), 8)
         hb["tokens"] += int(tokens.get("total_tokens", 0) or 0)
     guard_status = guard.status()
+    additive_gap = abs(
+        (guard_status["provider_reported_cost_usd"] + guard_status["rate_estimate_only_cost_usd"])
+        - guard_status["spent_usd"]
+    )
+    if additive_gap >= 1e-5:
+        raise RuntimeError(
+            "budget additive cost accounting identity violated: "
+            f"provider_reported_cost_usd={guard_status['provider_reported_cost_usd']} "
+            f"rate_estimate_only_cost_usd={guard_status['rate_estimate_only_cost_usd']} "
+            f"total_cost_usd={guard_status['spent_usd']} gap={additive_gap}"
+        )
     sweep_status = "hard_budget_stopped" if guard.hard_stopped else "completed"
     budget_report = {
         "schema_version": "recheck.p52.budget_and_cost.v1",
@@ -1940,6 +1952,13 @@ def run_sweep(
             "cost_formula": COST_FORMULA,
             "estimated_cost_per_call_usd": estimated_cost_per_call_usd,
             "provider_reported_rule": "used when CLI usage includes numeric total_cost_usd/cost_usd; otherwise rate-based estimate tagged cost_source='rate_estimate'",
+            "cost_accounting_rules": (
+                "total_cost_usd = provider_reported_cost_usd + rate_estimate_only_cost_usd "
+                "(strict additive partition by call cost_source); "
+                "all_calls_rate_estimate_reference_usd applies the same transparent rate card "
+                "uniformly to ALL calls (including provider_reported ones) and is a parallel "
+                "cross-harness reference, never added into total_cost_usd"
+            ),
         },
         "pre_run_cost_estimate": estimate,
         "hard_stop_budget_usd": hard_stop_budget_usd,
@@ -1962,13 +1981,15 @@ def run_sweep(
             "total_cache_creation_tokens": total_tokens["cache_creation_tokens"],
             "total_tokens": total_tokens["total_tokens"],
             "total_cost_usd": guard_status["spent_usd"],
+            "provider_reported_cost_usd": guard_status["provider_reported_cost_usd"],
+            "rate_estimate_only_cost_usd": guard_status["rate_estimate_only_cost_usd"],
+            "all_calls_rate_estimate_reference_usd": guard_status["all_calls_rate_estimate_reference_usd"],
             "total_rate_estimate_usd": guard_status["total_rate_estimate_usd"],
-            "provider_reported_cost_usd": guard_status["provider_reported_usd"],
             "provider_reported_calls": guard_status["provider_reported_calls"],
             "rate_estimate_calls": guard_status["rate_estimate_calls"],
             "max_single_call_usd": guard_status["max_single_call_usd"],
             "remaining_budget_usd": guard_status["remaining_budget_usd"],
-            "under_hard_stop": not guard.hard_stopped,
+            "under_hard_stop": guard_status["under_hard_stop"],
             "total_latency_s": round(total_latency, 6),
             "per_arm": dict(sorted(per_arm_cost.items())),
             "per_harness": dict(sorted(per_harness_cost.items())),
@@ -2040,6 +2061,140 @@ def _parse_int_list(text: str) -> list[int]:
 
 def _parse_str_list(text: str) -> list[str]:
     return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def _record_call_costs(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Extract per-call cost mappings from an immutable episode record."""
+
+    costs: list[Mapping[str, Any]] = []
+    for stage_key in ("stage1", "stage2"):
+        stage = record.get(stage_key)
+        if isinstance(stage, Mapping) and isinstance(stage.get("cost"), Mapping):
+            costs.append(stage["cost"])
+    segments = record.get("segments")
+    if isinstance(segments, Mapping):
+        for segment in segments.values():
+            if isinstance(segment, Mapping) and isinstance(segment.get("cost"), Mapping):
+                costs.append(segment["cost"])
+    if costs:
+        return costs
+    cost = record.get("cost")
+    if not isinstance(cost, Mapping):
+        return []
+    provider_calls = int(cost.get("provider_reported_calls", 0) or 0)
+    rate_calls = int(cost.get("rate_estimate_calls", 0) or 0)
+    if provider_calls == 0:
+        return [
+            {
+                "cost_usd": cost.get("cost_usd", 0.0),
+                "rate_estimate_usd": cost.get("cost_usd", 0.0),
+                "provider_reported_usd": None,
+            }
+        ]
+    if rate_calls == 0:
+        return [
+            {
+                "cost_usd": cost.get("cost_usd", 0.0),
+                "rate_estimate_usd": cost.get("rate_estimate_usd", 0.0),
+                "provider_reported_usd": cost.get("provider_reported_usd", 0.0),
+            }
+        ]
+    raise ValueError(
+        "mixed provider_reported/rate_estimate record requires per-call stage/segment costs"
+    )
+
+
+def compute_budget_accounting_from_records(
+    episode_records: Sequence[Mapping[str, Any]],
+    auxiliary_records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Recompute additive cost accounting from immutable episode records offline."""
+
+    all_costs: list[Mapping[str, Any]] = []
+    calls_by_arm: dict[str, int] = {}
+    for record in [*episode_records, *auxiliary_records]:
+        costs = _record_call_costs(record)
+        all_costs.extend(costs)
+        arm = record.get("arm")
+        if not arm:
+            arm = f"auxiliary_{record.get('auxiliary_type', 'unknown')}"
+        calls_by_arm[str(arm)] = calls_by_arm.get(str(arm), 0) + len(costs)
+    accounting = aggregate_call_costs_for_accounting(all_costs)
+    accounting["calls_by_arm"] = dict(sorted(calls_by_arm.items()))
+    return accounting
+
+
+def render_budget_and_cost_section(budget_report: Mapping[str, Any]) -> str:
+    """Render the report.md budget/cost section from budget_and_cost.json fields."""
+
+    estimate = budget_report["pre_run_cost_estimate"]
+    actual = budget_report["actual"]
+    pricing = budget_report["pricing"]
+    total = float(actual["total_cost_usd"])
+    provider = float(actual["provider_reported_cost_usd"])
+    rate_only = float(actual["rate_estimate_only_cost_usd"])
+    reference = float(actual["all_calls_rate_estimate_reference_usd"])
+    gap = abs((provider + rate_only) - total)
+    if gap >= 1e-5:
+        raise ValueError(
+            "cannot render budget section: additive cost identity violated "
+            f"(provider={provider} rate_only={rate_only} total={total} gap={gap})"
+        )
+    calls = int(actual["total_calls_completed"])
+    lines = [
+        "## 2. 预估费用、硬停止额度与真实成本",
+        "",
+        f"- **预估公式与结果**：`{estimate['formula']} = {estimate['num_episodes']} * "
+        f"{estimate['calls_per_episode']} * ${float(estimate['estimated_cost_per_call_usd']):.2f} = "
+        f"**${float(estimate['pre_run_cost_estimate_usd']):.2f}**`"
+        f"（{estimate['num_episodes']} episodes = {int(actual['total_episodes_evaluated'])} 主实验 + "
+        f"{int(actual['auxiliary_episodes_evaluated'])} 辅助；每 episode 2 次真实 CLI 调用，"
+        f"共预计 {int(estimate['total_calls_estimate'])} 次调用）。",
+        f"- **硬停止上限**：`hard_stop_budget_usd = ${float(budget_report['hard_stop_budget_usd']):.1f}`"
+        f"（策略：{budget_report['hard_stop_policy']}）。本次实测 "
+        f"`hard_stop_triggered={budget_report['hard_stop_triggered']}`、"
+        f"`hard_stopped={budget_report['guard_status']['hard_stopped']}`、"
+        f"`under_hard_stop={budget_report['guard_status']['under_hard_stop']}`、"
+        f"`status={budget_report['status']}`。",
+        f"- **实际调用与成本（严格加总恒等式）**：完成 {calls} 次真实调用；"
+        f"`total_cost_usd = **${total:.6f}**`，由以下两项严格相加组成：",
+        f"  - `provider_reported_cost_usd` = **${provider:.6f}**"
+        f"（{int(actual['provider_reported_calls'])} 次返回 CLI 数值 USD 成本的调用，"
+        f"`cost_source=provider_reported`）；",
+        f"  - `rate_estimate_only_cost_usd` = **${rate_only:.6f}**"
+        f"（{int(actual['rate_estimate_calls'])} 次未返回数值 USD 成本的调用，"
+        f"按透明费率卡从观测 token 估计，`cost_source=rate_estimate`）；",
+        f"  - 加总校验：${provider:.6f} + ${rate_only:.6f} = ${total:.6f}"
+        f"（`|(provider_reported_cost_usd + rate_estimate_only_cost_usd) - total_cost_usd| = "
+        f"{gap:.6f} < 1e-5`）。",
+        f"- **统一费率卡并行参考值（全部 {calls} 次调用）**："
+        f"`all_calls_rate_estimate_reference_usd` = **${reference:.6f}**，"
+        f"即对全部 {calls} 次调用（含 {int(actual['provider_reported_calls'])} 次 "
+        f"`provider_reported` 调用）统一套用同一透明费率卡计算的等 token 参考成本，"
+        f"仅用于跨 harness 统一口径对照，**不**计入 `total_cost_usd` 加总"
+        f"（${provider:.6f} + ${rate_only:.6f} = ${total:.6f}，而非 "
+        f"${provider:.6f} + ${reference:.6f}）。"
+        f"剩余额度 ${float(actual['remaining_budget_usd']):.6f}，"
+        f"最大单次调用 ${float(actual['max_single_call_usd']):.6f}。",
+        f"- **费率卡与成本公式**：input $0.50/M、cache_read $0.10/M、cache_creation $0.50/M、"
+        f"output $2.00/M；{pricing['cost_formula']}。"
+        f"每条 episode 的 stage1/stage2 均同时保存 `tokens`、`rate_estimate_usd`、"
+        f"`provider_reported_usd` 与 `cost_source`。",
+        f"- **Token/延迟汇总**：总 token {int(actual['total_tokens'])}"
+        f"（input {int(actual['total_input_tokens'])}、output {int(actual['total_output_tokens'])}、"
+        f"cache_read {int(actual['total_cache_read_tokens'])}、"
+        f"cache_creation {int(actual['total_cache_creation_tokens'])}）；"
+        f"总模型调用墙钟延迟 {float(actual['total_latency_s']):.2f}s。",
+        "",
+        "| Harness | Episodes（含辅助） | 成本 USD | Tokens |",
+        "|---|---|---|---|",
+    ]
+    for harness, entry in sorted(actual["per_harness"].items()):
+        lines.append(
+            f"| `{harness}` | {int(entry['episodes'])} | "
+            f"{float(entry['cost_usd']):.6f} | {int(entry['tokens'])} |"
+        )
+    return "\n".join(lines) + "\n"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2118,6 +2273,8 @@ if __name__ == "__main__":
 __all__ = [
     "HarnessInvocation",
     "RealHarnessInvoker",
+    "compute_budget_accounting_from_records",
+    "render_budget_and_cost_section",
     "parse_materials_reply",
     "parse_software_reply",
     "run_episode",

@@ -64,6 +64,7 @@ class BudgetGuard:
         self.reserved_usd = 0.0
         self.total_rate_estimate_usd = 0.0
         self.provider_reported_usd = 0.0
+        self.rate_estimate_only_usd = 0.0
         self.provider_reported_calls = 0
         self.rate_estimate_calls = 0
         self.calls_started = 0
@@ -151,6 +152,7 @@ class BudgetGuard:
                 self.provider_reported_usd += max(0.0, float(provider_reported_usd))
                 self.provider_reported_calls += 1
             else:
+                self.rate_estimate_only_usd += actual
                 self.rate_estimate_calls += 1
             self.calls_completed += 1
             self.max_single_call_usd = max(self.max_single_call_usd, actual)
@@ -177,7 +179,10 @@ class BudgetGuard:
                 "spent_usd": round(self.spent_usd, 6),
                 "reserved_usd": round(self.reserved_usd, 6),
                 "total_rate_estimate_usd": round(self.total_rate_estimate_usd, 6),
+                "all_calls_rate_estimate_reference_usd": round(self.total_rate_estimate_usd, 6),
                 "provider_reported_usd": round(self.provider_reported_usd, 6),
+                "provider_reported_cost_usd": round(self.provider_reported_usd, 6),
+                "rate_estimate_only_cost_usd": round(self.rate_estimate_only_usd, 6),
                 "provider_reported_calls": self.provider_reported_calls,
                 "rate_estimate_calls": self.rate_estimate_calls,
                 "max_single_call_usd": round(self.max_single_call_usd, 6),
@@ -187,7 +192,7 @@ class BudgetGuard:
                 "hard_stopped": self.hard_stopped,
                 "hard_stop_reason": self.hard_stop_reason,
                 "calls_by_arm": dict(sorted(self.calls_by_arm.items())),
-                "under_hard_stop": self.hard_stopped,
+                "under_hard_stop": not self.hard_stopped,
             }
 
 
@@ -313,6 +318,7 @@ def aggregate_usage_cost(call_costs: list[Mapping[str, Any]]) -> dict[str, Any]:
     }
     rate_total = 0.0
     provider_total = 0.0
+    rate_only_total = 0.0
     cost_total = 0.0
     provider_calls = 0
     rate_calls = 0
@@ -321,16 +327,21 @@ def aggregate_usage_cost(call_costs: list[Mapping[str, Any]]) -> dict[str, Any]:
         for key in tokens:
             tokens[key] += int(t.get(key, 0))
         rate_total += float(item.get("rate_estimate_usd", 0.0))
+        item_cost = float(item.get("cost_usd", 0.0))
         if item.get("provider_reported_usd") is not None:
             provider_total += float(item["provider_reported_usd"])
             provider_calls += 1
         else:
+            rate_only_total += item_cost
             rate_calls += 1
-        cost_total += float(item.get("cost_usd", 0.0))
+        cost_total += item_cost
     return {
         "tokens": tokens,
         "rate_estimate_usd": round(rate_total, 8),
+        "all_calls_rate_estimate_reference_usd": round(rate_total, 8),
         "provider_reported_usd": round(provider_total, 8),
+        "provider_reported_cost_usd": round(provider_total, 8),
+        "rate_estimate_only_cost_usd": round(rate_only_total, 8),
         "provider_reported_calls": provider_calls,
         "rate_estimate_calls": rate_calls,
         "cost_usd": round(cost_total, 8),
@@ -343,6 +354,55 @@ def aggregate_usage_cost(call_costs: list[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def aggregate_call_costs_for_accounting(
+    call_costs: list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Recompute the additive cost accounting identity from immutable call costs.
+
+    ``provider_reported_cost_usd`` (calls whose CLI emitted numeric USD cost) and
+    ``rate_estimate_only_cost_usd`` (calls without provider USD, costed with the
+    transparent rate card) are strictly additive and partition ``total_cost_usd``.
+    ``all_calls_rate_estimate_reference_usd`` is a separate, parallel reference
+    that applies the same rate card uniformly to every call (for cross-harness
+    token-cost comparison) and is NOT part of the total.
+    """
+
+    provider_total = 0.0
+    rate_only_total = 0.0
+    reference_total = 0.0
+    total = 0.0
+    provider_calls = 0
+    rate_calls = 0
+    max_single = 0.0
+    for item in call_costs:
+        cost = max(0.0, float(item.get("cost_usd", 0.0)))
+        reference_total += max(0.0, float(item.get("rate_estimate_usd", 0.0)))
+        provider = item.get("provider_reported_usd")
+        if provider is not None:
+            provider_total += max(0.0, float(provider))
+            provider_calls += 1
+        else:
+            rate_only_total += cost
+            rate_calls += 1
+        total += cost
+        max_single = max(max_single, cost)
+    if abs((provider_total + rate_only_total) - total) > 1e-5:
+        raise ValueError(
+            "additive cost accounting identity violated: "
+            f"provider={provider_total} rate_only={rate_only_total} total={total}"
+        )
+    return {
+        "total_cost_usd": round(total, 6),
+        "provider_reported_cost_usd": round(provider_total, 6),
+        "rate_estimate_only_cost_usd": round(rate_only_total, 6),
+        "all_calls_rate_estimate_reference_usd": round(reference_total, 6),
+        "provider_reported_calls": provider_calls,
+        "rate_estimate_calls": rate_calls,
+        "total_calls_completed": provider_calls + rate_calls,
+        "max_single_call_usd": round(max_single, 6),
+    }
+
+
 __all__ = [
     "BudgetExceeded",
     "BudgetGuard",
@@ -350,6 +410,7 @@ __all__ = [
     "DEFAULT_ESTIMATED_COST_PER_CALL_USD",
     "DEFAULT_HARD_STOP_BUDGET_USD",
     "RATE_CARD_USD_PER_MILLION_TOKENS",
+    "aggregate_call_costs_for_accounting",
     "aggregate_usage_cost",
     "compute_call_cost",
     "extract_token_usage",
