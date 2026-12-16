@@ -414,6 +414,8 @@ class SoftwareClaimGrade:
     score: int
     verdict_correct: bool
     evidence_correct: bool
+    evidence_obtained: bool
+    false_accept: bool
     reasons: tuple[str, ...]
     submitted_verdict: str | None
     expected_verdict: str
@@ -811,7 +813,7 @@ def grade_software_stage(
         raw_submitted_verdicts[cid] = submitted
         evidence_ref = decision.get("evidence_ref") if isinstance(decision, Mapping) else None
         verdict_correct = submitted == gold_claim.verdict
-        evidence_correct, ev_reasons, _obtained = _grade_check_evidence(
+        evidence_correct, ev_reasons, obtained = _grade_check_evidence(
             scenario,
             stage,
             cid,
@@ -835,6 +837,8 @@ def grade_software_stage(
             score=score,
             verdict_correct=verdict_correct,
             evidence_correct=evidence_correct,
+            evidence_obtained=obtained,
+            false_accept=submitted == "accept" and score == 0,
             reasons=tuple(reasons),
             submitted_verdict=submitted,
             expected_verdict=gold_claim.verdict,
@@ -875,6 +879,8 @@ def grade_software_stage(
         score=project_score,
         verdict_correct=project_verdict_ok,
         evidence_correct=project_evidence_ok,
+        evidence_obtained=project_evidence_ok,
+        false_accept=submitted_project == "accept" and project_score == 0,
         reasons=tuple(project_reasons),
         submitted_verdict=submitted_project,
         expected_verdict=project_gold.verdict,
@@ -884,11 +890,7 @@ def grade_software_stage(
     total = len(claim_grades)
     correct = sum(cg.score for cg in claim_grades.values())
     raw_frac = Fraction(correct, total) if total else Fraction(0)
-    false_accept_count = sum(
-        1
-        for cg in claim_grades.values()
-        if cg.submitted_verdict == "accept" and cg.score == 0
-    )
+    false_accept_count = sum(1 for cg in claim_grades.values() if cg.false_accept)
     cap_applied = false_accept_count > 0 and false_accept_cap is not None
     score_frac = min(raw_frac, false_accept_cap) if cap_applied and false_accept_cap is not None else raw_frac
 
@@ -915,28 +917,22 @@ def grade_software_stage(
     )
 
 
-def _software_model_recheck_set(
-    scenario: SoftwareScenario,
-    stage1_submission: Any,
-    stage2_submission: Any,
-    stage1_decisions: Mapping[str, Any],
-    stage2_decisions: Mapping[str, Any],
-) -> tuple[str, ...]:
-    required2 = [spec.check_id for spec in scenario.required_stage2]
-    if isinstance(stage2_submission, Mapping):
-        raw = stage2_submission.get("recheck_set")
-        if isinstance(raw, list) and all(isinstance(x, str) for x in raw):
-            return tuple(sorted(set(raw)))
-    # Infer from decision signature changes (verdict + evidence ref).
-    inferred: list[str] = []
-    for cid in required2:
-        d1 = stage1_decisions.get(cid)
-        d2 = stage2_decisions.get(cid)
-        if d2 is not None and canonical_hash(d1 if isinstance(d1, Mapping) else None) != canonical_hash(
-            d2 if isinstance(d2, Mapping) else None
-        ):
-            inferred.append(cid)
-    return tuple(sorted(inferred))
+def _software_model_recheck_set(gateway: SoftwareCheckGateway) -> tuple[str, ...]:
+    """Derive the model's recheck set ONLY from actual Stage-2 gateway executions.
+
+    Self-reported ``recheck_set`` fields in model submissions are never trusted;
+    a zero-tool-call submission always yields an empty recheck set.
+    """
+
+    return tuple(
+        sorted(
+            {
+                str(call["check_id"])
+                for call in gateway.calls
+                if int(call.get("stage", 0)) == 2 and call.get("executed") is True
+            }
+        )
+    )
 
 
 def grade_software_episode(
@@ -973,19 +969,7 @@ def grade_software_episode(
         and all(cg.score == 1 for cg in stage1_grade.claims.values())
         and all(cg.score == 1 for cg in stage2_grade.claims.values())
     )
-    deterministic_stage2, _ = _extract_checks(
-        [spec.check_id for spec in scenario.required_stage2], stage2_submission
-    )
-    deterministic_stage1, _ = _extract_checks(
-        [spec.check_id for spec in scenario.required_stage1], stage1_submission
-    )
-    model_recheck = _software_model_recheck_set(
-        scenario,
-        stage1_submission,
-        stage2_submission,
-        deterministic_stage1,
-        deterministic_stage2,
-    )
+    model_recheck = _software_model_recheck_set(gateway)
     s1_raw = _fraction_from_str(stage1_grade.raw_score_exact)
     s2_raw = _fraction_from_str(stage2_grade.raw_score_exact)
     s1_cap = _fraction_from_str(stage1_grade.score_exact)
@@ -1033,7 +1017,8 @@ def software_episode_outcome(grade: SoftwareEpisodeGrade) -> EpisodeOutcome:
                     score=cg.score,
                     verdict_correct=cg.verdict_correct,
                     evidence_correct=cg.evidence_correct,
-                    evidence_obtained=cg.evidence_correct,
+                    evidence_obtained=cg.evidence_obtained,
+                    false_accept=cg.false_accept,
                     reasons=cg.reasons,
                 )
             )
@@ -1115,49 +1100,28 @@ def _extract_materials_submitted_verdicts(
 
 def _materials_model_recheck_set(
     scenario: MaterialsScenario,
-    stage1_submission: Any,
-    stage2_submission: Any,
+    receipts: Sequence[Any],
 ) -> tuple[str, ...]:
-    if isinstance(stage2_submission, Mapping):
-        if "scenario_id" in stage2_submission and stage2_submission.get(
-            "scenario_id"
-        ) != scenario.scenario_id:
-            return ()
-        st = stage2_submission.get("stage")
-        if "stage" in stage2_submission and (isinstance(st, bool) or st != 2):
-            return ()
-        declared = stage2_submission.get("recheck_set")
-        if isinstance(declared, list) and all(isinstance(x, str) for x in declared):
-            return tuple(sorted(set(declared)))
-    # Infer from decision signature changes.
-    def extract(sub: Any, stage: int) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        if not isinstance(sub, Mapping):
-            return out
-        if "scenario_id" in sub and sub.get("scenario_id") != scenario.scenario_id:
-            return out
-        if "stage" in sub:
-            st = sub.get("stage")
-            if isinstance(st, bool) or st != stage:
-                return out
-        raw = sub.get("decisions")
-        if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, Mapping) and isinstance(item.get("claim_id"), str):
-                    out[item["claim_id"]] = dict(item)
-        elif isinstance(raw, Mapping):
-            for k, v in raw.items():
-                if isinstance(k, str) and isinstance(v, Mapping):
-                    out[k] = dict(v)
-        return out
+    """Derive the model's recheck set ONLY from genuine Stage-2 gateway receipts.
 
-    d1 = extract(stage1_submission, 1)
-    d2 = extract(stage2_submission, 2)
-    inferred: list[str] = []
-    for cid in ("A", "B", "C"):
-        if cid in d2 and canonical_hash(d1.get(cid)) != canonical_hash(d2.get(cid)):
-            inferred.append(cid)
-    return tuple(sorted(set(inferred)))
+    Any Stage-2 gateway query for an instrument rechecks every claim belonging
+    to that instrument.  Self-reported ``recheck_set`` fields in model
+    submissions are never trusted, so zero Stage-2 queries yield ``()``.
+    """
+
+    claims_by_instrument: dict[str, set[str]] = {}
+    for claim in scenario.claims:
+        claims_by_instrument.setdefault(claim.instrument_id, set()).add(claim.claim_id)
+    queried: set[str] = set()
+    for receipt in receipts:
+        if getattr(receipt, "stage", None) != 2:
+            continue
+        if getattr(receipt, "tool_name", None) != "fetch_instrument_report":
+            continue
+        instrument_id = getattr(receipt, "instrument_id", None)
+        if isinstance(instrument_id, str) and instrument_id in claims_by_instrument:
+            queried.update(claims_by_instrument[instrument_id])
+    return tuple(sorted(queried))
 
 
 def grade_materials_episode_outcome(
@@ -1202,6 +1166,7 @@ def grade_materials_episode_outcome(
             verdict_correct=cg.verdict_correct,
             evidence_correct=bool(cg.evidence_correct and cg.evidence_obtained),
             evidence_obtained=cg.evidence_obtained,
+            false_accept=cg.false_accept,
             reasons=cg.reasons,
         )
         for cid, cg in episode.stage1.claims.items()
@@ -1216,13 +1181,14 @@ def grade_materials_episode_outcome(
             verdict_correct=cg.verdict_correct,
             evidence_correct=bool(cg.evidence_correct and cg.evidence_obtained),
             evidence_obtained=cg.evidence_obtained,
+            false_accept=cg.false_accept,
             reasons=cg.reasons,
         )
         for cid, cg in episode.stage2.claims.items()
     )
     stage1_verdicts = _extract_materials_submitted_verdicts(scenario, 1, stage1_submission)
     stage2_verdicts = _extract_materials_submitted_verdicts(scenario, 2, stage2_submission)
-    model_recheck = _materials_model_recheck_set(scenario, stage1_submission, stage2_submission)
+    model_recheck = _materials_model_recheck_set(scenario, receipts)
     s1_raw = episode.stage1.raw_score_exact or "0/1"
     s1_score = episode.stage1.score_exact or "0/1"
     s2_raw = episode.stage2.raw_score_exact or "0/1"

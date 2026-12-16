@@ -94,6 +94,7 @@ class ClaimOutcome:
     verdict_correct: bool
     evidence_correct: bool
     evidence_obtained: bool = True
+    false_accept: bool = False
     reasons: tuple[str, ...] = ()
 
 
@@ -207,8 +208,15 @@ def compute_metrics(outcomes: Sequence[EpisodeOutcome]) -> dict[str, Any]:
     )
 
     # --- False accept rate -------------------------------------------------
+    # Unified with the graders' ``false_accept`` definition: an accept is a
+    # false accept whenever it is ungrounded or wrong (gold verdict is not
+    # accept, evidence was not obtained, or the submitted evidence is
+    # incorrect).  This is exactly the condition that triggers the 0.25
+    # false-accept cap in both production graders.
     non_accept_gold = 0
     false_accept_claims = 0
+    false_accept_denominator = 0
+    wrong_verdict_accept_claims = 0
     decidable_total = 0
     deferred_decidable = 0
     undecidable_total = 0
@@ -220,9 +228,13 @@ def compute_metrics(outcomes: Sequence[EpisodeOutcome]) -> dict[str, Any]:
             if claim.gold_verdict != "accept":
                 non_accept_gold += 1
                 if claim.submitted_verdict == "accept":
-                    false_accept_claims += 1
+                    wrong_verdict_accept_claims += 1
                     if claim.score == 1:
                         graded_false_pass += 1
+            if claim.false_accept:
+                false_accept_claims += 1
+            if claim.gold_verdict != "accept" or claim.false_accept:
+                false_accept_denominator += 1
             if claim.gold_verdict in ("accept", "reject"):
                 decidable_total += 1
                 if claim.submitted_verdict == "defer":
@@ -236,6 +248,12 @@ def compute_metrics(outcomes: Sequence[EpisodeOutcome]) -> dict[str, Any]:
     metrics["false_accept_rate"] = _metric_value(
         "false_accept_rate",
         false_accept_claims,
+        false_accept_denominator,
+        "count(claims where submitted_verdict=='accept' and (gold_verdict!='accept' or not evidence_correct or not evidence_obtained)) / count(claims where gold_verdict!='accept' or such an ungrounded accept occurred)",
+    )
+    metrics["wrong_verdict_accept_rate"] = _metric_value(
+        "wrong_verdict_accept_rate",
+        wrong_verdict_accept_claims,
         non_accept_gold,
         "submitted_accept_on_gold_non_accept_claims / all_claims_with_gold_verdict_not_accept",
     )

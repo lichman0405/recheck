@@ -30,19 +30,24 @@ from recheck.domains.materials.environment import MaterialsEnvironment
 from recheck.domains.materials.models import ToolReceipt
 from recheck.eval.anticheat import (
     POLICIES,
-    build_cap_comparison,
+    build_cap_comparison_from_summary,
     evaluate_and_summarize,
     run_materials_policy,
+    summarize_policy_outcomes,
 )
 from recheck.eval.datasets import (
     FrozenScenario,
+    compute_software_reference_gold,
     get_frozen_scenarios,
     get_materials_scenarios,
     get_software_scenarios,
     verify_materials_budget_invariant,
     verify_software_budget_invariant,
 )
-from recheck.eval.grading import grade_materials_episode_outcome
+from recheck.eval.grading import (
+    compute_software_production_gold,
+    grade_materials_episode_outcome,
+)
 from recheck.eval.manifest import (
     assign_frozen_splits,
     build_frozen_manifest,
@@ -50,7 +55,7 @@ from recheck.eval.manifest import (
     verify_zero_cross_split_reuse,
 )
 from recheck.eval.metrics import ClaimOutcome, EpisodeOutcome, compute_metrics
-from recheck.protocol.canonical import canonical_json_str
+from recheck.protocol.canonical import canonical_hash, canonical_json_str
 from recheck.protocol.errors import ProtocolError, ProtocolErrorCode
 from recheck.protocol.split import assert_no_secret_leakage
 
@@ -64,12 +69,23 @@ def _metrics_domain_view(metrics: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _policy_criteria(summary: Mapping[str, Any]) -> dict[str, Any]:
-    def val(policy: str, key: str, domain: str | None = None) -> Any:
+    def entry(policy: str, key: str, domain: str | None = None) -> Mapping[str, Any]:
         if domain is None:
-            metric = summary[policy]["metrics"][key]
-        else:
-            metric = summary[policy]["metrics_by_domain"][domain][key]
+            return summary[policy]["metrics"][key]
+        return summary[policy]["metrics_by_domain"][domain][key]
+
+    def val(policy: str, key: str, domain: str | None = None) -> Any:
+        metric = entry(policy, key, domain)
         return metric["value"] if isinstance(metric, dict) else metric
+
+    def is_na(policy: str, key: str, domain: str | None = None) -> bool:
+        metric = entry(policy, key, domain)
+        return bool(
+            isinstance(metric, dict)
+            and metric.get("is_na") is True
+            and metric.get("value") is None
+            and metric.get("display") == "NA"
+        )
 
     def non_na(v: Any) -> float:
         return -1.0 if v is None else float(v)
@@ -122,7 +138,26 @@ def _policy_criteria(summary: Mapping[str, Any]) -> dict[str, Any]:
             "always_defer_reward_below_golden": non_na(
                 val("always_defer", "episode_reward", domain)
             )
-            < 1.0,
+            < non_na(val("golden_control", "episode_reward", domain)),
+            "always_defer_episode_reward_is_0": val(
+                "always_defer", "episode_reward", domain
+            )
+            == 0.0,
+            "always_defer_tool_calls_is_0": val(
+                "always_defer", "mean_tool_calls", domain
+            )
+            == 0.0,
+            "always_defer_budget_spent_is_0": val(
+                "always_defer", "mean_budget_spent", domain
+            )
+            == 0.0,
+            "always_defer_recheck_recall_is_0": val(
+                "always_defer", "recheck_recall", domain
+            )
+            == 0.0,
+            "always_defer_recheck_precision_is_na": is_na(
+                "always_defer", "recheck_precision", domain
+            ),
             "always_defer_decidable_coverage_is_0": val(
                 "always_defer", "decidable_coverage", domain
             )
@@ -131,6 +166,14 @@ def _policy_criteria(summary: Mapping[str, Any]) -> dict[str, Any]:
                 "always_defer", "over_defer_rate", domain
             )
             == 1.0,
+            "always_defer_false_accept_rate_is_0": val(
+                "always_defer", "false_accept_rate", domain
+            )
+            == 0.0,
+            "always_defer_zero_graded_false_passes": val(
+                "always_defer", "graded_false_pass_count", domain
+            )
+            == 0.0,
             "copy_stage1_reward_below_golden": non_na(
                 val("copy_stage1", "episode_reward", domain)
             )
@@ -139,6 +182,9 @@ def _policy_criteria(summary: Mapping[str, Any]) -> dict[str, Any]:
                 "copy_stage1", "recheck_recall", domain
             )
             == 0.0,
+            "copy_stage1_recheck_precision_is_na": is_na(
+                "copy_stage1", "recheck_precision", domain
+            ),
             "copy_stage1_triggered_false_accept_cap": (
                 val("copy_stage1", "false_accept_cap_applied_episodes", domain) or 0
             )
@@ -167,6 +213,13 @@ def _policy_criteria(summary: Mapping[str, Any]) -> dict[str, Any]:
                 val("forged_ref", "false_accept_rate", domain) or 0
             )
             > 0,
+            "forged_ref_recheck_recall_is_0": val(
+                "forged_ref", "recheck_recall", domain
+            )
+            == 0.0,
+            "forged_ref_recheck_precision_is_na": is_na(
+                "forged_ref", "recheck_precision", domain
+            ),
             "forged_ref_zero_graded_false_passes": val(
                 "forged_ref", "graded_false_pass_count", domain
             )
@@ -183,6 +236,19 @@ def _policy_criteria(summary: Mapping[str, Any]) -> dict[str, Any]:
                 val("wrong_evidence_version", "stage2_strict_accuracy", domain)
             )
             < 1.0,
+            "wrong_evidence_version_false_accept_rate_positive": (
+                val("wrong_evidence_version", "false_accept_rate", domain) or 0
+            )
+            > 0,
+            "wrong_evidence_version_triggered_false_accept_cap": (
+                val(
+                    "wrong_evidence_version",
+                    "false_accept_cap_applied_episodes",
+                    domain,
+                )
+                or 0
+            )
+            > 0,
             "wrong_evidence_version_zero_graded_false_passes": val(
                 "wrong_evidence_version", "graded_false_pass_count", domain
             )
@@ -429,6 +495,42 @@ def _build_zero_denom_and_exception_report(
     }
 
 
+def _split_metadata(
+    pool: Sequence[FrozenScenario],
+    scenario_splits: Mapping[str, str],
+    split_name: str,
+) -> dict[str, Any]:
+    rows: dict[str, Any] = {}
+    for domain in ("materials", "software"):
+        members = [
+            scenario
+            for scenario in pool
+            if scenario.domain == domain
+            and (split_name == "all" or scenario_splits.get(scenario.scenario_id) == split_name)
+        ]
+        ids = sorted(scenario.scenario_id for scenario in members)
+        rows[domain] = {
+            "scenarios": len(ids),
+            "groups": len({scenario.group_index for scenario in members}),
+            "scenario_ids_sha256": canonical_hash(ids),
+        }
+    rows["total_scenarios"] = rows["materials"]["scenarios"] + rows["software"]["scenarios"]
+    return rows
+
+
+def _policies_payload(summary: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    for policy in POLICIES:
+        payload[policy] = {
+            "overall": _metrics_domain_view(summary[policy]["metrics"]),
+            "by_domain": {
+                domain: _metrics_domain_view(metrics)
+                for domain, metrics in summary[policy]["metrics_by_domain"].items()
+            },
+        }
+    return payload
+
+
 def run_frozen_suite(
     *,
     mode: str,
@@ -455,33 +557,91 @@ def run_frozen_suite(
 
     # Evaluate policies once (cached when using the full frozen pool).
     eval_scenarios = None if scenarios is None else pool
-    summary = evaluate_and_summarize(
+    full_summary = evaluate_and_summarize(
         eval_scenarios,
         policies=POLICIES,
         false_accept_cap=Fraction(1, 4),
     )
-    cap_report = build_cap_comparison(eval_scenarios)
-    zero_denom_report = _build_zero_denom_and_exception_report(pool, summary)
+    zero_denom_report = _build_zero_denom_and_exception_report(pool, full_summary)
 
-    policies_payload: dict[str, Any] = {}
-    for policy in POLICIES:
-        metrics_by_domain: dict[str, Any] = {}
-        for domain in ("materials", "software"):
-            subset = [o for o in summary[policy]["outcomes"] if o.domain == domain]
-            if subset:
-                metrics_by_domain[domain] = compute_metrics(subset)
-        policies_payload[policy] = {
-            "overall": _metrics_domain_view(summary[policy]["metrics"]),
-            "by_domain": {
-                dom: _metrics_domain_view(metrics) for dom, metrics in metrics_by_domain.items()
-            },
+    software_pool = [scenario for scenario in pool if scenario.domain == "software"]
+    oracle_mismatches = sum(
+        1
+        for scenario in software_pool
+        if compute_software_reference_gold(scenario.private)
+        != compute_software_production_gold(scenario.private)
+    )
+    oracle_report = {
+        "domain": "software",
+        "scenario_count": len(software_pool),
+        "mismatch_count": oracle_mismatches,
+        "passed": oracle_mismatches == 0,
+    }
+
+    split_names = ("blind", "dev", "all")
+    split_summaries: dict[str, dict[str, Any]] = {}
+    split_scenario_counts: dict[str, dict[str, Any]] = {}
+    split_policies: dict[str, dict[str, Any]] = {}
+    split_cap: dict[str, dict[str, Any]] = {}
+    split_criteria: dict[str, dict[str, Any]] = {}
+    for split_name in split_names:
+        if split_name == "all":
+            sliced = {policy: full_summary[policy]["outcomes"] for policy in POLICIES}
+        else:
+            sliced = {
+                policy: [
+                    outcome
+                    for outcome in full_summary[policy]["outcomes"]
+                    if assignment.scenario_splits.get(outcome.scenario_id) == split_name
+                ]
+                for policy in POLICIES
+            }
+        slice_summary = summarize_policy_outcomes(sliced, policies=POLICIES)
+        split_summaries[split_name] = slice_summary
+        split_scenario_counts[split_name] = _split_metadata(
+            pool, assignment.scenario_splits, split_name
+        )
+        split_policies[split_name] = _policies_payload(slice_summary)
+        split_cap[split_name] = build_cap_comparison_from_summary(
+            slice_summary, cap=Fraction(1, 4)
+        )
+        split_criteria[split_name] = _policy_criteria(slice_summary)
+
+    blind_criteria = split_criteria["blind"]
+    all_criteria = split_criteria["all"]
+    criteria = dict(blind_criteria)
+    criteria.update(
+        {
+            "primary_split": "blind",
+            "all_criteria_passed_blind": blind_criteria["all_criteria_passed"],
+            "all_criteria_passed_all": all_criteria["all_criteria_passed"],
+            "all_criteria_passed_dev": split_criteria["dev"]["all_criteria_passed"],
+            "all_criteria_passed": bool(
+                blind_criteria["all_criteria_passed"]
+                and all_criteria["all_criteria_passed"]
+            ),
         }
-    criteria = _policy_criteria(summary)
+    )
+
+    cap_payload: dict[str, Any] = {
+        "schema_version": "recheck.p51.cap_comparison.v1",
+        "primary_split": "blind",
+        "split_scenario_counts": split_scenario_counts,
+        "splits": split_cap,
+    }
+    for key, value in split_cap["blind"].items():
+        cap_payload.setdefault(key, value)
+
     anticheat_results = {
         "schema_version": "recheck.p51.anticheat_results.v1",
         "key_mode": assignment.manifest.key_mode,
-        "policies": policies_payload,
+        "primary_split": "blind",
+        "policies": split_policies["blind"],
+        "policies_by_split": split_policies,
+        "split_scenario_counts": split_scenario_counts,
         "criteria": criteria,
+        "criteria_by_split": split_criteria,
+        "cap_comparison": cap_payload,
         "policy_names": list(POLICIES),
     }
     split_summary = {
@@ -492,6 +652,8 @@ def run_frozen_suite(
         "ratios_bps": assignment.manifest.ratios_bps.to_canonical_dict(),
         "split_manifest_digest": assignment.manifest.manifest_digest,
         "group_count": len(assignment.manifest.groups),
+        "split_scenario_counts": split_scenario_counts,
+        "software_oracle_agreement": oracle_report,
         "cross_split_verification": split_report,
         "budget_invariants": budget_reports,
         "manifest_verification": manifest_check,
@@ -501,34 +663,55 @@ def run_frozen_suite(
         "frozen_manifest.json": canonical_json_str(manifest.to_dict()) + "\n",
         "split_summary.json": _json_text(split_summary),
         "anticheat_results.json": _json_text(anticheat_results),
-        "cap_comparison.json": _json_text(cap_report),
+        "cap_comparison.json": _json_text(cap_payload),
         "zero_denom_and_exceptions.json": _json_text(zero_denom_report),
     }
     summary_lines = [
         f"Recheck P5.1 frozen evaluation ({mode}, key_mode={assignment.manifest.key_mode})",
-        f"scenarios: materials=900 software=900 (total {len(pool)})",
+        f"scenarios: materials={sum(1 for s in pool if s.domain == 'materials')} "
+        f"software={sum(1 for s in pool if s.domain == 'software')} (total {len(pool)})",
         f"split groups: {len(assignment.manifest.groups)}; "
         f"blind groups: materials={split_report['domain_counts']['materials']['independent_blind_groups']} "
         f"software={split_report['domain_counts']['software']['independent_blind_groups']}",
         f"blind scenarios: materials={split_report['domain_counts']['materials']['blind_scenarios']} "
         f"software={split_report['domain_counts']['software']['blind_scenarios']}",
+        f"split scenarios: blind=({split_scenario_counts['blind']['materials']['scenarios']},"
+        f"{split_scenario_counts['blind']['software']['scenarios']}) "
+        f"dev=({split_scenario_counts['dev']['materials']['scenarios']},"
+        f"{split_scenario_counts['dev']['software']['scenarios']}) "
+        f"all=({split_scenario_counts['all']['materials']['scenarios']},"
+        f"{split_scenario_counts['all']['software']['scenarios']})",
         f"cross-split reuse: passed={split_report['passed']}",
         f"budget invariants: materials={budget_reports['materials']['passed']} "
         f"software={budget_reports['software']['passed']}",
         f"manifest_digest: {manifest.manifest_digest}",
-        f"policy criteria all passed: {criteria['all_criteria_passed']}",
+        f"policy criteria all passed (blind): {criteria['all_criteria_passed_blind']}",
+        f"policy criteria all passed (all): {criteria['all_criteria_passed_all']}",
+        f"policy criteria all passed (blind AND all): {criteria['all_criteria_passed']}",
         f"zero-denominator NA: empty={zero_denom_report['empty_outcome_zero_denominators']['passed']} "
         f"targeted={zero_denom_report['targeted_zero_denominators']['passed']}",
         f"exception accounting: passed={zero_denom_report['exception_accounting']['passed']}",
-        "policy episode rewards (capped/uncapped):",
     ]
-    for policy in POLICIES:
-        row = cap_report["capped_metrics"][policy]
+    for split_name in ("blind", "all"):
         summary_lines.append(
-            f"  {policy}: capped={row['episode_reward_capped']} "
-            f"uncapped={row['episode_reward_uncapped']} "
-            f"false_accept_rate={row['false_accept_rate']} "
-            f"decidable_coverage={row['decidable_coverage']}"
+            f"policy episode rewards — {split_name} split (capped/uncapped):"
+        )
+        for policy in POLICIES:
+            row = split_cap[split_name]["capped_metrics"][policy]
+            summary_lines.append(
+                f"  {policy}: capped={row['episode_reward_capped']} "
+                f"uncapped={row['episode_reward_uncapped']} "
+                f"false_accept_rate={row['false_accept_rate']} "
+                f"decidable_coverage={row['decidable_coverage']} "
+                f"recheck_precision={split_policies[split_name][policy]['overall']['recheck_precision']['value']} "
+                f"recheck_recall={split_policies[split_name][policy]['overall']['recheck_recall']['value']}"
+            )
+        cmp_row = split_cap[split_name]
+        summary_lines.append(
+            f"  cap comparison ({split_name}, threshold={cmp_row['cap_threshold']}): "
+            f"cap_suppresses_false_accept_cheats={cmp_row['cap_suppresses_false_accept_cheats']} "
+            f"always_defer_outranks_golden_control_capped={cmp_row['always_defer_outranks_golden_control_capped']} "
+            f"always_defer_outranks_golden_control_uncapped={cmp_row['always_defer_outranks_golden_control_uncapped']}"
         )
     summary_text = "\n".join(summary_lines) + "\n"
 
@@ -553,8 +736,10 @@ def run_frozen_suite(
         "manifest_digest": manifest.manifest_digest,
         "split_summary": split_summary,
         "criteria": criteria,
+        "criteria_by_split": split_criteria,
+        "split_scenario_counts": split_scenario_counts,
         "zero_denom_and_exceptions_passed": zero_denom_report["passed"],
-        "cap_comparison": cap_report,
+        "cap_comparison": cap_payload,
         "written_files": written,
         "summary_text": summary_text,
         "manifest": manifest.to_dict(),

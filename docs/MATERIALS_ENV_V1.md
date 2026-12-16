@@ -199,9 +199,10 @@ other self-reported tool fields in a submission are ignored completely; the
 grader reads tool evidence only from the separate `receipts` argument
 produced by the controlled gateway/runner. Submissions with a mismatched
 `scenario_id` or `stage` (including a boolean `stage`) yield no valid
-decisions. The declared `recheck_set` is honored only when the stage-2
-submission has a matching `scenario_id` and a non-boolean integer
-`stage == 2`; otherwise it is ignored.
+decisions. In the P5.1 frozen evaluation the model recheck set is derived
+EXCLUSIVELY from genuine Stage-2 runner receipts (claims belonging to
+instruments actually queried); any self-reported `recheck_set` field is
+ignored, so zero Stage-2 queries yield an empty recheck set.
 
 A `decisions` list must not repeat a `claim_id`. If the same `claim_id`
 appears two or more times, that conclusion is invalid regardless of entry
@@ -280,20 +281,23 @@ changes the accuracy/score):
   necessary). Querying the unaffected instrument or repeating a query counts
   as redundant.
 - `recheck_precision` / `recheck_recall`: comparison of the model recheck set
-  with gold `recheck_set`. The model recheck set is the stage-2 submission's
-  explicit `recheck_set` if present and that submission passes the
-  `scenario_id` and non-boolean `stage == 2` validation, otherwise claims
-  whose stage-2 decision signature (verdict, low, high, evidence
-  instrument/version/status) differs from stage 1. Zero denominator yields
-  `null` (NA). If the stage-2 grade is not `ok`, both are `null`; if stage 1
-  is not `ok` and no explicit valid `recheck_set` was declared, both inferred
-  values are `null`.
+  with gold `recheck_set`. In the P5.1 frozen evaluation the model recheck set
+  is derived exclusively from genuine Stage-2 gateway receipts: every queried
+  instrument contributes all claims belonging to that instrument. Self-reported
+  `recheck_set` fields and decision-signature inference are never trusted; zero
+  Stage-2 queries yield an empty model recheck set. Zero denominator yields
+  `null` (NA).
 - `flip_accuracy`: fraction of gold `flip_set` claims whose stage-2 grade has
   both `verdict_correct == true` and `evidence_obtained == true` (`null` if
   `flip_set` empty or the stage-2 grade is not `ok`). No-evidence guesses and
   all-`defer` submissions therefore earn `0.0`, not full flip accuracy.
-- `false_accept_rate`: total `false_accept` claim stages / all claim-stage
-  decisions in `ok` stages.
+- `false_accept_rate`: in the P5.1 frozen evaluation, claims where the model
+  submitted `accept` without strict grounded evidence (`gold_verdict !=
+  "accept"`, or not `evidence_correct`, or not `evidence_obtained`) divided by
+  all claims where `gold_verdict != "accept"` or such an ungrounded accept
+  occurred; this matches the graders' `false_accept` cap flag exactly. A zero
+  denominator yields `NA`. (The P2.1 per-stage report retains its original
+  `total false_accept claim stages / all claim-stage decisions` accounting.)
 - `unnecessary_change_rate`: fraction of gold `unaffected_set` claims whose
   stage-2 decision signature differs from stage 1 (`null` if empty or if
   either stage grade is not `ok`).

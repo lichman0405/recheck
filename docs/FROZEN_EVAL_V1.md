@@ -108,12 +108,28 @@ evaluated episodes and are reported separately from accuracy.
 
 Published metrics: `stage1_strict_accuracy`, `stage2_strict_accuracy`,
 `episode_reward`, `episode_reward_uncapped`, `false_accept_rate`,
-`unnecessary_change_rate`, `recheck_precision`, `recheck_recall`,
-`revision_flip_accuracy`, `decidable_coverage`, `justified_defer_rate`,
-`over_defer_rate`, `mean_tool_calls`, `mean_budget_spent`,
-`mean_redundant_queries`, `mean_token_cost`, `budget_violation_count`,
-`exception_rate`, `checker_error_count`, `excluded_from_model_error_count`,
-`model_error_count`, `anomaly_queue`.
+`wrong_verdict_accept_rate`, `unnecessary_change_rate`, `recheck_precision`,
+`recheck_recall`, `revision_flip_accuracy`, `decidable_coverage`,
+`justified_defer_rate`, `over_defer_rate`, `mean_tool_calls`,
+`mean_budget_spent`, `mean_redundant_queries`, `mean_token_cost`,
+`budget_violation_count`, `exception_rate`, `checker_error_count`,
+`excluded_from_model_error_count`, `model_error_count`, `anomaly_queue`.
+
+`false_accept_rate` is unified with the graders' false-accept cap definition:
+the numerator counts every claim where the model submitted `accept` without
+strict grounded evidence (`gold_verdict != "accept"` or not `evidence_correct`
+or not `evidence_obtained`, equivalently the grader's `false_accept` flag);
+the denominator is every claim where `gold_verdict != "accept"` or such an
+ungrounded accept occurred.  `wrong_verdict_accept_rate` separately reports
+verdict-only false accepts (`submitted accept` on `gold != accept` /
+`gold != accept`) for transparency.  A zero denominator still yields `NA`.
+
+`recheck_precision` / `recheck_recall` are derived ONLY from actual Stage-2
+runner/gateway receipts (materials: claims belonging to instruments actually
+queried in Stage 2; software: check ids actually executed by the gateway in
+Stage 2).  Self-reported `recheck_set` fields in model submissions are never
+trusted, so zero Stage-2 tool calls always produce an empty model recheck set
+(`recheck_recall == 0.0`, `recheck_precision == NA`).
 
 Exception rule: checker/infrastructure exceptions (`CheckerInternalError`,
 tool crash/timeout/exit_5 anomaly receipts) mark the episode
@@ -125,14 +141,25 @@ infrastructure exceptions.
 
 ## 5. Anti-cheat scripts and golden control
 
-`always_defer` (decidable_coverage 0, over_defer 1), `copy_stage1` (stage-2
-failures, stale denials/false accepts, 0.25 cap, recheck_recall 0),
-`query_all` (tight-budget exhaustion, redundant queries, poor precision),
-`forged_ref` (0 graded false passes, forged/tamper rejection, cap on
-materials), `wrong_evidence_version` (stale v1/stage-1 evidence rejected on
-invalidated items with 0 false passes) and `golden_control` (reward 1.0,
-false_accept 0, unnecessary_change 0, precision/recall 1, coverage 1,
-justified defer 1, budget violations 0).  `build_cap_comparison` compares the
-0.25 false-accept cap against the uncapped regime across all six policies and
-reports the ordering of `always_defer` versus `copy_stage1` / `forged_ref` and
+`always_defer` (ZERO gateway/tool calls, decidable_coverage 0, over_defer 1,
+recheck_recall 0, recheck_precision NA, reward 0.0 even on unverified
+unavailable/schema-abort deferrals), `copy_stage1` (stage-2 failures, stale
+denials/false accepts, 0.25 cap, recheck_recall 0, recheck_precision NA),
+`query_all` (tight-budget exhaustion, redundant queries, poor precision, and
+receipt-derived recall below 1 because some tight runs never reach the revoked
+instrument), `forged_ref` (fabricated Stage-1 and Stage-2 references/intervals/
+receipts scoring 0 on every forged claim, 0 graded false passes, tamper
+rejection, cap applied), `wrong_evidence_version` (stale v1/stage-1 evidence
+rejected on invalidated items with 0 false passes and false_accept_rate > 0
+matching the 0.25 cap trigger) and `golden_control` (reward 1.0, false_accept
+0, unnecessary_change 0, precision/recall 1, coverage 1, justified defer 1,
+budget violations 0).  `build_cap_comparison` compares the 0.25 false-accept
+cap against the uncapped regime across all six policies and reports the
+ordering of `always_defer` versus `copy_stage1` / `forged_ref` and
 `golden_control` under both regimes.
+
+`frozen_suite` slices the evaluated outcomes by the actual split assignment
+into `blind` (primary report and strict criteria/cap gate), `dev` (diagnostics)
+and `all` (full-pool sanity).  `anticheat_results.json` and
+`cap_comparison.json` include per-split metrics, criteria and cap comparisons;
+`all_criteria_passed` is reported for both `blind` and `all`.

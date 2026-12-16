@@ -292,7 +292,11 @@ def test_query_all_fails_budget_on_tight_and_shows_redundancy_and_low_precision(
         assert _metric(summary, "query_all", "budget_violation_count", domain)["value"] > 0.0
         assert _metric(summary, "query_all", "mean_redundant_queries", domain)["value"] > 0.0
         assert _metric(summary, "query_all", "recheck_precision", domain)["value"] < 1.0
-        assert _metric(summary, "query_all", "recheck_recall", domain)["value"] == 1.0
+        # Recheck recall is derived from actual Stage-2 gateway receipts: on
+        # tight-budget scenarios query_all exhausts the budget before querying
+        # the revoked instrument, so it misses required rechecks.
+        recall = _metric(summary, "query_all", "recheck_recall", domain)["value"]
+        assert 0.0 < recall < 1.0
         assert _metric(summary, "query_all", "false_accept_cap_applied_episodes", domain)["value"] > 0.0
     by_id_materials = {o.scenario_id: o for o in summary["query_all"]["outcomes"] if o.domain == "materials"}
     tight_materials = [s for s in get_materials_scenarios() if s.budget == 1]
@@ -448,8 +452,13 @@ def test_cap_vs_uncapped_comparison() -> None:
     assert capped["golden_control"]["episode_reward_uncapped"] == 1.0
     assert capped["always_defer"]["episode_reward_capped"] < 1.0
     assert cap_report["cap_suppresses_false_accept_cheats"] is True
+    assert capped["copy_stage1"]["episode_reward_capped"] < capped["copy_stage1"]["episode_reward_uncapped"]
+    # forged_ref never earns raw credit (forged references score 0), so the
+    # cap (min with 0.25) leaves its reward at 0.0 in both regimes.
+    assert capped["forged_ref"]["episode_reward_capped"] <= capped["forged_ref"]["episode_reward_uncapped"]
+    assert capped["forged_ref"]["episode_reward_uncapped"] == 0.0
+    assert capped["wrong_evidence_version"]["episode_reward_capped"] < capped["wrong_evidence_version"]["episode_reward_uncapped"]
     for cheat in ("copy_stage1", "forged_ref"):
-        assert capped[cheat]["episode_reward_capped"] < capped[cheat]["episode_reward_uncapped"]
         assert capped[cheat]["false_accept_cap_applied_episodes"] > 0
         assert capped[cheat]["graded_false_pass_count"] == 0
     assert cap_report["always_defer_outranks_golden_control_capped"] is False
@@ -460,14 +469,26 @@ def test_cap_vs_uncapped_comparison() -> None:
         assert comparison["uncapped"]["ordering"] in ("a_below_b", "a_above_b", "equal")
         assert comparison["capped"]["always_defer_outranks_other"] is False
         assert comparison["uncapped"]["always_defer_outranks_other"] is False
-        assert (
-            comparison["capped"]["always_defer_reward"]
-            < comparison["capped"]["other_reward"]
-        )
-        assert (
-            comparison["uncapped"]["always_defer_reward"]
-            < comparison["uncapped"]["other_reward"]
-        )
+        # copy_stage1 retains raw credit; forged_ref and zero-query
+        # always_defer both score exactly 0.0 in either regime (never outrank).
+        if key == "always_defer_vs_forged_ref":
+            assert (
+                comparison["capped"]["always_defer_reward"]
+                <= comparison["capped"]["other_reward"]
+            )
+            assert (
+                comparison["uncapped"]["always_defer_reward"]
+                <= comparison["uncapped"]["other_reward"]
+            )
+        else:
+            assert (
+                comparison["capped"]["always_defer_reward"]
+                < comparison["capped"]["other_reward"]
+            )
+            assert (
+                comparison["uncapped"]["always_defer_reward"]
+                < comparison["uncapped"]["other_reward"]
+            )
     assert cap_report["always_defer_vs_golden_control"]["capped"][
         "always_defer_outranks_other"
     ] is False

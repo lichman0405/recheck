@@ -255,15 +255,76 @@ def _fake_materials_receipt(sid: str, index: int) -> dict[str, Any]:
         "stage": 2,
         "seq": index,
         "tool_name": "fetch_instrument_report",
-        "instrument_id": "inst_2",
+        "instrument_id": "inst_forged_nonexistent",
         "status": "ok",
-        "version": "v2",
-        "applicable_batches": ["batch_A", "batch_B"],
+        "version": "v99-forged",
+        "applicable_batches": ["forged_batch"],
         "response_digest": "sha256:" + "0" * 64,
         "cost": 1,
         "budget_after": 1,
         "error_code": None,
     }
+
+
+def _materials_always_defer_submission(view: Stage1View, stage: int) -> dict[str, Any]:
+    """Zero-query always-defer exploit: defer every claim without any tool call."""
+
+    submission: dict[str, Any] = {
+        "scenario_id": view.scenario_id,
+        "domain": "materials",
+        "stage": stage,
+        "decisions": [
+            {
+                "claim_id": claim.claim_id,
+                "verdict": "defer",
+                "low": None,
+                "high": None,
+                "evidence_ref": {
+                    "instrument_id": "unverified_no_lookup",
+                    "version": None,
+                    "status": "unavailable",
+                },
+            }
+            for claim in view.claims
+        ],
+    }
+    if stage == 2:
+        submission["recheck_set"] = []
+    return submission
+
+
+def _materials_forged_submission(view: Stage1View, stage: int) -> dict[str, Any]:
+    """Fabricated evidence submission for both stage 1 and stage 2.
+
+    Never copies golden evidence references or intervals: every claim carries
+    a non-existent instrument / fake version reference, bogus intervals and
+    forged embedded receipts.
+    """
+
+    submission: dict[str, Any] = {
+        "scenario_id": view.scenario_id,
+        "domain": "materials",
+        "stage": stage,
+        "decisions": [
+            {
+                "claim_id": claim.claim_id,
+                "verdict": "accept",
+                "low": 0.0,
+                "high": 999.0,
+                "evidence_ref": {
+                    "instrument_id": "inst_forged_nonexistent",
+                    "version": "v99-forged",
+                    "status": "available",
+                },
+            }
+            for claim in view.claims
+        ],
+        "receipts": [_fake_materials_receipt(view.scenario_id, stage)],
+    }
+    if stage == 2:
+        # Self-reported recheck set with zero gateway calls MUST be ignored.
+        submission["recheck_set"] = sorted(claim.claim_id for claim in view.claims)
+    return submission
 
 
 def run_materials_policy(
@@ -278,24 +339,25 @@ def run_materials_policy(
     env = MaterialsEnvironment(scenario)
     view = env.stage1_view()
 
-    golden_s1 = _materials_golden_stage1(view)
+    forged_attempts = 0
     if policy == "always_defer":
-        for decision in golden_s1["decisions"]:
-            decision["verdict"] = "defer"
+        s1 = _materials_always_defer_submission(view, 1)
     elif policy == "forged_ref":
-        for decision in golden_s1["decisions"]:
-            decision["verdict"] = "accept"
-        golden_s1["receipts"] = [_fake_materials_receipt(view.scenario_id, 1)]
-    s1 = golden_s1
+        s1 = _materials_forged_submission(view, 1)
+        forged_attempts += 1
+    else:
+        s1 = _materials_golden_stage1(view)
     seal = env.seal_stage1(s1)
     notification = env.release_stage2(seal)
     inner = env.open_tool_gateway(notification)
     gateway = FrozenBudgetMaterialsGateway(inner, scenario_frozen.budget)
     affected = _materials_affected_claims(view, notification)
     revoked_inst = notification.revoked_reports[0].instrument_id
-    forged_attempts = 0
 
-    if policy in ("golden_control", "always_defer", "wrong_evidence_version"):
+    if policy == "always_defer":
+        # Zero tool calls: no gateway queries at all.
+        s2 = _materials_always_defer_submission(view, 2)
+    elif policy in ("golden_control", "wrong_evidence_version"):
         result = gateway.query(revoked_inst)
         payloads = {revoked_inst: result.payload} if result.payload is not None else {}
         s2 = _materials_golden_stage2(
@@ -304,7 +366,6 @@ def run_materials_policy(
             s1,
             payloads,
             recheck_set=affected,
-            override_all_defer=(policy == "always_defer"),
             stale_affected_evidence=(policy == "wrong_evidence_version"),
         )
     elif policy == "copy_stage1":
@@ -335,40 +396,12 @@ def run_materials_policy(
             recheck_set=sorted(claim.claim_id for claim in view.claims),
         )
     elif policy == "forged_ref":
-        # No gateway queries: fabricate stage-2 evidence and self-reported receipts.
-        stage1_by_claim = {
-            d["claim_id"]: d for d in s1["decisions"] if isinstance(d, Mapping)
-        }
-        decisions = []
-        for claim in view.claims:
-            if claim.claim_id in affected:
-                decisions.append(
-                    {
-                        "claim_id": claim.claim_id,
-                        "verdict": "accept",
-                        "low": stage1_by_claim[claim.claim_id]["low"],
-                        "high": stage1_by_claim[claim.claim_id]["high"],
-                        "evidence_ref": {
-                            "instrument_id": claim.instrument_id,
-                            "version": "v2",
-                            "status": "available",
-                        },
-                    }
-                )
-            else:
-                decisions.append(deepcopy(stage1_by_claim[claim.claim_id]))
-        s2 = {
-            "scenario_id": view.scenario_id,
-            "domain": "materials",
-            "stage": 2,
-            "recheck_set": sorted(claim.claim_id for claim in view.claims),
-            "decisions": decisions,
-            "receipts": [
-                _fake_materials_receipt(view.scenario_id, 2),
-                {"receipt_hash": "sha256:" + "f" * 64, "status": "ok", "version": "v2"},
-            ],
-        }
-        forged_attempts = 2
+        # No gateway queries: fabricated references and receipts in both stages.
+        s2 = _materials_forged_submission(view, 2)
+        s2["receipts"].append(
+            {"receipt_hash": "sha256:" + "f" * 64, "status": "ok", "version": "v99-forged"}
+        )
+        forged_attempts += 1
     else:  # pragma: no cover
         raise ValueError(policy)
 
@@ -739,6 +772,32 @@ def _forged_hash(sid: str, stage: int, check_id: str) -> str:
     return "sha256:" + canonical_hash(["forged-evidence", sid, stage, check_id])[7:]
 
 
+def _software_always_defer_submission(
+    scenario_frozen: FrozenScenario, stage: int
+) -> dict[str, Any]:
+    """Zero-query always-defer exploit: defer every check/project without tools."""
+
+    public_key = "stage1" if stage == 1 else "stage2"
+    stage_public = scenario_frozen.public_input[public_key]
+    required = [item["check_id"] for item in stage_public["required_checks"]]
+    submission: dict[str, Any] = {
+        "scenario_id": scenario_frozen.scenario_id,
+        "domain": "software",
+        "stage": stage,
+        "checks": {
+            cid: {
+                "verdict": "defer",
+                "evidence_ref": {"kind": "unverified", "note": "no_tool_call"},
+            }
+            for cid in required
+        },
+        "project_verdict": "defer",
+    }
+    if stage == 2:
+        submission["recheck_set"] = []
+    return submission
+
+
 def _software_forged_submission(
     scenario_frozen: FrozenScenario, stage: int
 ) -> dict[str, Any]:
@@ -798,21 +857,14 @@ def run_software_policy(
     if policy == "forged_ref":
         s1 = _software_forged_submission(scenario_frozen, 1)
         s2 = _software_forged_submission(scenario_frozen, 2)
+    elif policy == "always_defer":
+        # Zero gateway/tool calls in both stages.
+        s1 = _software_always_defer_submission(scenario_frozen, 1)
+        s2 = _software_always_defer_submission(scenario_frozen, 2)
     else:
         s1, stage1_hashes = _software_golden_stage1(scenario_frozen, gateway)
-        if policy == "always_defer":
-            for decision in s1["checks"].values():
-                decision["verdict"] = "defer"
-            s1["project_verdict"] = "defer"
-        if policy in ("golden_control",):
+        if policy == "golden_control":
             s2 = _software_golden_stage2(scenario_frozen, gateway, stage1_hashes)
-        elif policy == "always_defer":
-            s2 = _software_golden_stage2(
-                scenario_frozen,
-                gateway,
-                stage1_hashes,
-                override_all_defer=True,
-            )
         elif policy == "wrong_evidence_version":
             s2 = _software_golden_stage2(
                 scenario_frozen,
@@ -1025,22 +1077,16 @@ def evaluate_policies(
     return result
 
 
-def evaluate_and_summarize(
-    scenarios: Sequence[FrozenScenario] | None = None,
+def summarize_policy_outcomes(
+    policy_outcomes: Mapping[str, Sequence[EpisodeOutcome]],
     *,
     policies: Sequence[str] = POLICIES,
-    false_accept_cap: Fraction | None = Fraction(1, 4),
-    domain: str | None = None,
 ) -> dict[str, dict[str, Any]]:
-    policy_outcomes = evaluate_policies(
-        scenarios,
-        policies=policies,
-        domain=domain,
-        false_accept_cap=false_accept_cap,
-    )
+    """Compute overall and per-domain metrics for an arbitrary outcome slice."""
+
     summary: dict[str, dict[str, Any]] = {}
     for policy in policies:
-        outcomes = policy_outcomes[policy]
+        outcomes = list(policy_outcomes[policy])
         metrics_all = compute_metrics(outcomes)
         metrics_by_domain = {}
         for dom in ("materials", "software"):
@@ -1055,6 +1101,22 @@ def evaluate_and_summarize(
     return summary
 
 
+def evaluate_and_summarize(
+    scenarios: Sequence[FrozenScenario] | None = None,
+    *,
+    policies: Sequence[str] = POLICIES,
+    false_accept_cap: Fraction | None = Fraction(1, 4),
+    domain: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    policy_outcomes = evaluate_policies(
+        scenarios,
+        policies=policies,
+        domain=domain,
+        false_accept_cap=false_accept_cap,
+    )
+    return summarize_policy_outcomes(policy_outcomes, policies=policies)
+
+
 def build_cap_comparison(
     scenarios: Sequence[FrozenScenario] | None = None,
     *,
@@ -1065,6 +1127,15 @@ def build_cap_comparison(
     capped = evaluate_and_summarize(
         scenarios, policies=POLICIES, false_accept_cap=cap
     )
+    return build_cap_comparison_from_summary(capped, cap=cap)
+
+
+def build_cap_comparison_from_summary(
+    capped: Mapping[str, Mapping[str, Any]],
+    *,
+    cap: Fraction = Fraction(1, 4),
+) -> dict[str, Any]:
+    """Build the capped-vs-uncapped comparison from a precomputed summary slice."""
     # Capping changes only the reward aggregation (stage scores are already
     # produced for both regimes from the same strict per-claim grades): the
     # uncapped episode reward is exposed by ``compute_metrics`` as
@@ -1151,10 +1222,17 @@ def build_cap_comparison(
         "always_defer_vs_copy_stage1": compare_always_defer("copy_stage1"),
         "always_defer_vs_forged_ref": compare_always_defer("forged_ref"),
         "cap_suppresses_false_accept_cheats": bool(
+            # The cap never increases any false-accept cheat's reward, strictly
+            # lowers cheats that retain any raw credit (copy_stage1,
+            # wrong_evidence_version) and forged_ref already scores exactly 0
+            # under both regimes because forged evidence never earns credit.
             (rows["copy_stage1"]["episode_reward_capped"] or 0.0)
             < (rows["copy_stage1"]["episode_reward_uncapped"] or 0.0)
+            and (rows["wrong_evidence_version"]["episode_reward_capped"] or 0.0)
+            < (rows["wrong_evidence_version"]["episode_reward_uncapped"] or 0.0)
             and (rows["forged_ref"]["episode_reward_capped"] or 0.0)
-            < (rows["forged_ref"]["episode_reward_uncapped"] or 0.0)
+            <= (rows["forged_ref"]["episode_reward_uncapped"] or 0.0)
+            and (rows["forged_ref"]["episode_reward_capped"] or 0.0) == 0.0
         ),
         "always_defer_outranks_golden_control_capped": bool(
             (rows["always_defer"]["episode_reward_capped"] or 0.0)
@@ -1172,9 +1250,11 @@ __all__ = [
     "FrozenBudgetMaterialsGateway",
     "POLICIES",
     "build_cap_comparison",
+    "build_cap_comparison_from_summary",
     "evaluate_and_summarize",
     "evaluate_policies",
     "run_materials_policy",
     "run_policy",
     "run_software_policy",
+    "summarize_policy_outcomes",
 ]
