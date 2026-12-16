@@ -1,0 +1,106 @@
+{
+  "$id": "https://recheck.local/schemas/v1.0.0/Decision.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Verdict bound to a claim revision, evidence versions, and grading rule version.",
+  "properties": {
+    "claim_id": {
+      "minLength": 1,
+      "title": "Claim Id",
+      "type": "string"
+    },
+    "claim_revision": {
+      "minimum": 1,
+      "title": "Claim Revision",
+      "type": "integer"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "decision_id": {
+      "minLength": 1,
+      "title": "Decision Id",
+      "type": "string"
+    },
+    "evidence_versions": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Evidence Versions",
+      "type": "object"
+    },
+    "grading_rule_version": {
+      "minLength": 1,
+      "title": "Grading Rule Version",
+      "type": "string"
+    },
+    "numeric_high": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Numeric High"
+    },
+    "numeric_low": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Numeric Low"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "stage": {
+      "enum": [
+        "stage_1",
+        "stage_2",
+        "recheck"
+      ],
+      "title": "Stage",
+      "type": "string"
+    },
+    "verdict": {
+      "enum": [
+        "accept",
+        "reject",
+        "defer"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "decision_id",
+    "claim_id",
+    "claim_revision",
+    "stage",
+    "verdict",
+    "rationale",
+    "evidence_versions",
+    "grading_rule_version",
+    "created_at"
+  ],
+  "title": "Decision",
+  "type": "object",
+  "x-recheck-protocol-version": "1.0.0"
+}

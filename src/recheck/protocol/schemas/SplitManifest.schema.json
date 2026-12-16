@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "SplitGroupEntry": {
+      "additionalProperties": false,
+      "description": "Deterministic atomic group in the frozen split manifest (no secret key material).",
+      "properties": {
+        "domains": {
+          "items": {
+            "enum": [
+              "materials",
+              "software"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Domains",
+          "type": "array"
+        },
+        "family_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Family Ids",
+          "type": "array"
+        },
+        "group_id": {
+          "minLength": 1,
+          "title": "Group Id",
+          "type": "string"
+        },
+        "pair_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Pair Ids",
+          "type": "array"
+        },
+        "raw_source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Raw Source Ids",
+          "type": "array"
+        },
+        "scenario_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Scenario Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "group_id",
+        "scenario_ids",
+        "domains",
+        "family_ids",
+        "raw_source_ids"
+      ],
+      "title": "SplitGroupEntry",
+      "type": "object"
+    },
+    "SplitRatios": {
+      "additionalProperties": false,
+      "description": "Frozen split target ratios in integer basis points (sum must equal 10000).",
+      "properties": {
+        "blind_bps": {
+          "default": 2000,
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Blind Bps",
+          "type": "integer"
+        },
+        "dev_bps": {
+          "default": 2000,
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Dev Bps",
+          "type": "integer"
+        },
+        "train_bps": {
+          "default": 6000,
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Train Bps",
+          "type": "integer"
+        }
+      },
+      "title": "SplitRatios",
+      "type": "object"
+    }
+  },
+  "$id": "https://recheck.local/schemas/v1.0.0/SplitManifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Frozen, key-free manifest describing grouped scenarios and split parameters.",
+  "properties": {
+    "algorithm_version": {
+      "const": "recheck-split-v1",
+      "title": "Algorithm Version",
+      "type": "string"
+    },
+    "groups": {
+      "items": {
+        "$ref": "#/$defs/SplitGroupEntry"
+      },
+      "title": "Groups",
+      "type": "array"
+    },
+    "key_mode": {
+      "enum": [
+        "public_test",
+        "formal_grader"
+      ],
+      "title": "Key Mode",
+      "type": "string"
+    },
+    "manifest_digest": {
+      "title": "Manifest Digest",
+      "type": "string"
+    },
+    "ratios_bps": {
+      "$ref": "#/$defs/SplitRatios"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "algorithm_version",
+    "key_mode",
+    "ratios_bps",
+    "groups",
+    "manifest_digest"
+  ],
+  "title": "SplitManifest",
+  "type": "object",
+  "x-recheck-protocol-version": "1.0.0"
+}

@@ -1,0 +1,277 @@
+{
+  "$defs": {
+    "HarnessInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "observation_scope": {
+          "default": "full",
+          "enum": [
+            "full",
+            "partial"
+          ],
+          "title": "Observation Scope",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "HarnessInfo",
+      "type": "object"
+    },
+    "ModelInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "minLength": 1,
+          "title": "Model Id",
+          "type": "string"
+        },
+        "provider": {
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "renderer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Renderer"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        }
+      },
+      "required": [
+        "provider",
+        "model_id"
+      ],
+      "title": "ModelInfo",
+      "type": "object"
+    },
+    "RepoCommits": {
+      "additionalProperties": false,
+      "description": "Full 40-char Git SHAs recorded for reproducibility.",
+      "properties": {
+        "SURE": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sure"
+        },
+        "dagmem": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dagmem"
+        },
+        "recheck": {
+          "title": "Recheck",
+          "type": "string"
+        },
+        "verifiers": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verifiers"
+        }
+      },
+      "required": [
+        "recheck"
+      ],
+      "title": "RepoCommits",
+      "type": "object"
+    },
+    "RuntimeCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "container_runtime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Container Runtime"
+        },
+        "offline_only": {
+          "default": true,
+          "title": "Offline Only",
+          "type": "boolean"
+        },
+        "python_version": {
+          "minLength": 1,
+          "title": "Python Version",
+          "type": "string"
+        },
+        "realtime_steering": {
+          "default": false,
+          "title": "Realtime Steering",
+          "type": "boolean"
+        },
+        "uv_version": {
+          "minLength": 1,
+          "title": "Uv Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "python_version",
+        "uv_version"
+      ],
+      "title": "RuntimeCapabilities",
+      "type": "object"
+    }
+  },
+  "$id": "https://recheck.local/schemas/v1.0.0/RunManifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Frozen provenance manifest for an experiment or evaluation run.",
+  "properties": {
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "dataset_digest": {
+      "title": "Dataset Digest",
+      "type": "string"
+    },
+    "domain_checker_versions": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Domain Checker Versions",
+      "type": "object"
+    },
+    "experiment_id": {
+      "minLength": 1,
+      "title": "Experiment Id",
+      "type": "string"
+    },
+    "generator_version": {
+      "minLength": 1,
+      "title": "Generator Version",
+      "type": "string"
+    },
+    "harness_info": {
+      "$ref": "#/$defs/HarnessInfo"
+    },
+    "lockfile_digest": {
+      "title": "Lockfile Digest",
+      "type": "string"
+    },
+    "model_info": {
+      "$ref": "#/$defs/ModelInfo"
+    },
+    "protocol_version": {
+      "default": "1.0.0",
+      "title": "Protocol Version",
+      "type": "string"
+    },
+    "repo_commits": {
+      "$ref": "#/$defs/RepoCommits"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "runtime_capabilities": {
+      "$ref": "#/$defs/RuntimeCapabilities"
+    },
+    "rust_binary_digests": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Rust Binary Digests",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "split_algorithm_version": {
+      "minLength": 1,
+      "title": "Split Algorithm Version",
+      "type": "string"
+    },
+    "split_manifest_digest": {
+      "title": "Split Manifest Digest",
+      "type": "string"
+    },
+    "workspace_paths": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Workspace Paths",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "experiment_id",
+    "repo_commits",
+    "lockfile_digest",
+    "generator_version",
+    "dataset_digest",
+    "split_algorithm_version",
+    "split_manifest_digest",
+    "model_info",
+    "harness_info",
+    "runtime_capabilities",
+    "created_at"
+  ],
+  "title": "RunManifest",
+  "type": "object",
+  "x-recheck-protocol-version": "1.0.0"
+}

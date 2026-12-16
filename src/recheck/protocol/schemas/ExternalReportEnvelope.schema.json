@@ -1,0 +1,53 @@
+{
+  "$id": "https://recheck.local/schemas/v1.0.0/ExternalReportEnvelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Envelope for external tool JSON reports (e.g. SURE JsonReport v3).\n\nUnknown fields are preserved losslessly in `unknown_fields` and are NEVER\nincluded in `verdict_eligible_fields()`.",
+  "properties": {
+    "artifact_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Artifact Path"
+    },
+    "known_fields": {
+      "additionalProperties": true,
+      "title": "Known Fields",
+      "type": "object"
+    },
+    "raw_content_hash": {
+      "title": "Raw Content Hash",
+      "type": "string"
+    },
+    "report_schema_version": {
+      "minimum": 1,
+      "title": "Report Schema Version",
+      "type": "integer"
+    },
+    "source_tool": {
+      "minLength": 1,
+      "title": "Source Tool",
+      "type": "string"
+    },
+    "unknown_fields": {
+      "additionalProperties": true,
+      "title": "Unknown Fields",
+      "type": "object"
+    }
+  },
+  "required": [
+    "source_tool",
+    "report_schema_version",
+    "known_fields",
+    "raw_content_hash"
+  ],
+  "title": "ExternalReportEnvelope",
+  "type": "object",
+  "x-recheck-protocol-version": "1.0.0"
+}

@@ -1,0 +1,211 @@
+{
+  "$defs": {
+    "PendingOperationRef": {
+      "additionalProperties": false,
+      "description": "In-flight or outcome-unknown operation carried across handoff boundaries.",
+      "properties": {
+        "operation_id": {
+          "minLength": 1,
+          "title": "Operation Id",
+          "type": "string"
+        },
+        "reserved_cost": {
+          "minimum": 0,
+          "title": "Reserved Cost",
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "dispatched",
+            "outcome_unknown"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tool_name": {
+          "minLength": 1,
+          "title": "Tool Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id",
+        "tool_name",
+        "status",
+        "reserved_cost"
+      ],
+      "title": "PendingOperationRef",
+      "type": "object"
+    }
+  },
+  "$id": "https://recheck.local/schemas/v1.0.0/Handoff.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Portable cross-harness handoff package.",
+  "properties": {
+    "active_evidence_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Active Evidence Ids",
+      "type": "array"
+    },
+    "branch_id": {
+      "minLength": 1,
+      "title": "Branch Id",
+      "type": "string"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "degraded_mode": {
+      "default": false,
+      "title": "Degraded Mode",
+      "type": "boolean"
+    },
+    "episode_id": {
+      "minLength": 1,
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "epoch": {
+      "minimum": 0,
+      "title": "Epoch",
+      "type": "integer"
+    },
+    "event_cursor": {
+      "minimum": 0,
+      "title": "Event Cursor",
+      "type": "integer"
+    },
+    "experiment_id": {
+      "minLength": 1,
+      "title": "Experiment Id",
+      "type": "string"
+    },
+    "from_actor": {
+      "minLength": 1,
+      "title": "From Actor",
+      "type": "string"
+    },
+    "goal": {
+      "minLength": 1,
+      "title": "Goal",
+      "type": "string"
+    },
+    "handoff_id": {
+      "minLength": 1,
+      "title": "Handoff Id",
+      "type": "string"
+    },
+    "lost_uncommitted_note": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lost Uncommitted Note"
+    },
+    "observation_scope": {
+      "default": "full",
+      "enum": [
+        "full",
+        "partial"
+      ],
+      "title": "Observation Scope",
+      "type": "string"
+    },
+    "pending_operations": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PendingOperationRef"
+      },
+      "title": "Pending Operations",
+      "type": "array"
+    },
+    "pending_recheck_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Pending Recheck Ids",
+      "type": "array"
+    },
+    "remaining_budget": {
+      "minimum": 0,
+      "title": "Remaining Budget",
+      "type": "integer"
+    },
+    "retry_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Retry Count",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sealed_decision_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Sealed Decision Ids",
+      "type": "array"
+    },
+    "to_actor": {
+      "minLength": 1,
+      "title": "To Actor",
+      "type": "string"
+    },
+    "workspace_diff_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Diff Ref"
+    },
+    "workspace_snapshot_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Workspace Snapshot Ref"
+    }
+  },
+  "required": [
+    "schema_version",
+    "handoff_id",
+    "experiment_id",
+    "branch_id",
+    "episode_id",
+    "from_actor",
+    "to_actor",
+    "epoch",
+    "event_cursor",
+    "goal",
+    "remaining_budget",
+    "created_at"
+  ],
+  "title": "Handoff",
+  "type": "object",
+  "x-recheck-protocol-version": "1.0.0"
+}

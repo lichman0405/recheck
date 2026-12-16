@@ -1,0 +1,123 @@
+{
+  "$id": "https://recheck.local/schemas/v1.0.0/Event.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Append-only authoritative ledger event.",
+  "properties": {
+    "actor": {
+      "minLength": 1,
+      "title": "Actor",
+      "type": "string"
+    },
+    "branch_id": {
+      "minLength": 1,
+      "title": "Branch Id",
+      "type": "string"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "episode_id": {
+      "minLength": 1,
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "epoch": {
+      "minimum": 0,
+      "title": "Epoch",
+      "type": "integer"
+    },
+    "event_id": {
+      "minLength": 1,
+      "title": "Event Id",
+      "type": "string"
+    },
+    "expected_version": {
+      "minimum": 0,
+      "title": "Expected Version",
+      "type": "integer"
+    },
+    "experiment_id": {
+      "minLength": 1,
+      "title": "Experiment Id",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "minLength": 1,
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "evidence_recorded",
+        "evidence_revoked",
+        "evidence_superseded",
+        "observation_recorded",
+        "claim_revised",
+        "decision_submitted",
+        "decision_sealed",
+        "receipt_recorded",
+        "intervention_requested",
+        "intervention_applied",
+        "handoff_created",
+        "run_manifest_recorded",
+        "stage_sealed",
+        "recheck_scheduled"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "payload": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Payload"
+    },
+    "payload_hash": {
+      "title": "Payload Hash",
+      "type": "string"
+    },
+    "payload_ref": {
+      "minLength": 1,
+      "title": "Payload Ref",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 1,
+      "title": "Seq",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "experiment_id",
+    "branch_id",
+    "episode_id",
+    "seq",
+    "event_id",
+    "actor",
+    "epoch",
+    "kind",
+    "idempotency_key",
+    "expected_version",
+    "payload_hash",
+    "payload_ref",
+    "created_at"
+  ],
+  "title": "Event",
+  "type": "object",
+  "x-recheck-protocol-version": "1.0.0"
+}

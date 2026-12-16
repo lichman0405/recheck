@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 
 from recheck import __version__
 from recheck.doctor import format_doctor_human, run_doctor
+from recheck.protocol.compat import parse_core_model
+from recheck.protocol.errors import ProtocolError
+from recheck.protocol.models import CORE_MODEL_MAP
+from recheck.protocol.schemas import export_schemas
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,6 +48,26 @@ def build_parser() -> argparse.ArgumentParser:
     doc_parser.add_argument("--verifiers-dir", type=Path, default=None, help="Override path to verifiers repository.")
     doc_parser.add_argument("--sure-dir", type=Path, default=None, help="Override path to SURE repository.")
     doc_parser.add_argument("--dagmem-dir", type=Path, default=None, help="Override path to dagmem repository.")
+
+    schema_parser = subparsers.add_parser(
+        "schema",
+        help="Export frozen protocol JSON Schemas (Draft 2020-12).",
+    )
+    schema_sub = schema_parser.add_subparsers(dest="schema_command", required=True)
+    export_parser = schema_sub.add_parser("export", help="Write frozen JSON Schema files.")
+    export_parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Destination directory (defaults to package schemas directory).",
+    )
+
+    val_parser = subparsers.add_parser(
+        "validate",
+        help="Validate a JSON file against a frozen v1.0.0 core protocol model.",
+    )
+    val_parser.add_argument("model", choices=sorted(CORE_MODEL_MAP), help="Core model name.")
+    val_parser.add_argument("file", type=Path, help="Path to JSON file to validate.")
     return parser
 
 
@@ -66,6 +91,25 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(format_doctor_human(report))
         return report.exit_code
+
+    if args.command == "schema" and args.schema_command == "export":
+        digests = export_schemas(args.out_dir)
+        print(json.dumps(digests, indent=2, sort_keys=True, ensure_ascii=False))
+        return 0
+
+    if args.command == "validate":
+        try:
+            raw = json.loads(args.file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 1
+        try:
+            parsed = parse_core_model(args.model, raw)
+        except ProtocolError as exc:
+            print(json.dumps({"ok": False, **exc.to_dict()}, ensure_ascii=False))
+            return 1
+        print(parsed.to_canonical_json())
+        return 0
 
     parser.error(f"Unknown command: {args.command}")
     return 2

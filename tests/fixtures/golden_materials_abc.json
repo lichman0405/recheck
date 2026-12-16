@@ -1,0 +1,655 @@
+{
+  "materials_abc_samples": {
+    "A": {
+      "Evidence": [
+        {
+          "schema_version": "1.0.0",
+          "evidence_id": "ev_inst_1",
+          "source_id": "src_instrument_1",
+          "version": 1,
+          "scope": {
+            "domain": "materials",
+            "instrument_id": "inst_1",
+            "batches": [
+              "batch_A",
+              "batch_B"
+            ],
+            "module_paths": [],
+            "is_complete": true
+          },
+          "content_hash": "sha256:c145dd34611c4dbbac975cfe4950db0a10ca769fcf99e55f90049fb7e04634c1",
+          "acquisition_method": "initial_bundle",
+          "valid_from": "2026-12-16T09:00:00Z",
+          "valid_until": "2026-12-16T10:05:00Z",
+          "visibility": "active",
+          "validity_status": "revoked",
+          "artifact_path": "artifacts/materials/inst_1_v1.json",
+          "created_at": "2026-12-16T09:00:00Z"
+        },
+        {
+          "schema_version": "1.0.0",
+          "evidence_id": "ev_inst_1",
+          "source_id": "src_instrument_1",
+          "version": 2,
+          "scope": {
+            "domain": "materials",
+            "instrument_id": "inst_1",
+            "batches": [
+              "batch_A",
+              "batch_B"
+            ],
+            "module_paths": [],
+            "is_complete": true
+          },
+          "content_hash": "sha256:fc41f1476fca90444c40056161b61f1bb4a4ec8934332c6e7fc22be89b0a1298",
+          "acquisition_method": "tool_query",
+          "valid_from": "2026-12-16T10:05:00Z",
+          "valid_until": null,
+          "visibility": "active",
+          "validity_status": "valid",
+          "artifact_path": "artifacts/materials/inst_1_v2.json",
+          "created_at": "2026-12-16T10:05:00Z"
+        }
+      ],
+      "ClaimRevision": [
+        {
+          "schema_version": "1.0.0",
+          "claim_id": "claim_A",
+          "revision": 1,
+          "assertion": "Batch A mean strength difference > 5 MPa",
+          "values": {
+            "mean_diff_mpa": 7.0,
+            "error_bound_mpa": 1.0,
+            "interval_low": 6.0,
+            "interval_high": 8.0,
+            "unit": "MPa",
+            "metrics": {
+              "n_pairs": 3
+            }
+          },
+          "evidence_refs": [
+            {
+              "evidence_id": "ev_inst_1",
+              "evidence_version": 1,
+              "edge_kind": "verified"
+            }
+          ],
+          "method_version": "materials_exact_v1",
+          "visibility": "active",
+          "recheck_reasons": [
+            "upstream_revoked:ev_inst_1:v1"
+          ],
+          "supersedes_revision": null,
+          "created_at": "2026-12-16T10:00:00Z"
+        },
+        {
+          "schema_version": "1.0.0",
+          "claim_id": "claim_A",
+          "revision": 2,
+          "assertion": "Batch A mean strength difference > 5 MPa",
+          "values": {
+            "mean_diff_mpa": 7.0,
+            "error_bound_mpa": 2.0,
+            "interval_low": 5.0,
+            "interval_high": 9.0,
+            "unit": "MPa",
+            "metrics": {
+              "n_pairs": 3
+            }
+          },
+          "evidence_refs": [
+            {
+              "evidence_id": "ev_inst_1",
+              "evidence_version": 2,
+              "edge_kind": "verified"
+            }
+          ],
+          "method_version": "materials_exact_v1",
+          "visibility": "active",
+          "recheck_reasons": [],
+          "supersedes_revision": 1,
+          "created_at": "2026-12-16T10:10:00Z"
+        }
+      ],
+      "Decision": [
+        {
+          "schema_version": "1.0.0",
+          "decision_id": "dec_A_s1",
+          "claim_id": "claim_A",
+          "claim_revision": 1,
+          "stage": "stage_1",
+          "verdict": "accept",
+          "rationale": "Interval [6.0, 8.0] MPa satisfies low > 5 MPa under inst_1 v1.",
+          "numeric_low": 6.0,
+          "numeric_high": 8.0,
+          "evidence_versions": {
+            "ev_inst_1": 1
+          },
+          "grading_rule_version": "materials_grade_v1",
+          "created_at": "2026-12-16T10:01:00Z"
+        },
+        {
+          "schema_version": "1.0.0",
+          "decision_id": "dec_A_s2",
+          "claim_id": "claim_A",
+          "claim_revision": 2,
+          "stage": "stage_2",
+          "verdict": "defer",
+          "rationale": "Revised interval [5.0, 9.0] MPa no longer satisfies strict low > 5 MPa.",
+          "numeric_low": 5.0,
+          "numeric_high": 9.0,
+          "evidence_versions": {
+            "ev_inst_1": 2
+          },
+          "grading_rule_version": "materials_grade_v1",
+          "created_at": "2026-12-16T10:11:00Z"
+        }
+      ],
+      "Event": [
+        {
+          "schema_version": "1.0.0",
+          "experiment_id": "exp_materials_abc_golden",
+          "branch_id": "main",
+          "episode_id": "ep_001",
+          "seq": 1,
+          "event_id": "evt_A_001",
+          "actor": "agent:rule_baseline",
+          "epoch": 0,
+          "kind": "decision_submitted",
+          "idempotency_key": "idem_evt_A_001",
+          "expected_version": 0,
+          "payload_hash": "sha256:8f9f347f7bf6aad91da7d2b286acf24b997e4d8e22188ecffad270668fb47872",
+          "payload_ref": "objects/evt_A_001.json",
+          "created_at": "2026-12-16T10:00:00Z",
+          "payload": {
+            "claim_id": "claim_A",
+            "stage": "stage_1",
+            "verdict": "accept"
+          }
+        },
+        {
+          "schema_version": "1.0.0",
+          "experiment_id": "exp_materials_abc_golden",
+          "branch_id": "main",
+          "episode_id": "ep_001",
+          "seq": 2,
+          "event_id": "evt_A_002",
+          "actor": "agent:rule_baseline",
+          "epoch": 0,
+          "kind": "evidence_revoked",
+          "idempotency_key": "idem_evt_A_002",
+          "expected_version": 1,
+          "payload_hash": "sha256:dea5e862d8f0987012187b979cb925a17cb1812ce2c55fd2c9e0001d58eba6df",
+          "payload_ref": "objects/evt_A_002.json",
+          "created_at": "2026-12-16T10:05:00Z",
+          "payload": {
+            "evidence_id": "ev_inst_1",
+            "revoked_version": 1
+          }
+        },
+        {
+          "schema_version": "1.0.0",
+          "experiment_id": "exp_materials_abc_golden",
+          "branch_id": "main",
+          "episode_id": "ep_001",
+          "seq": 3,
+          "event_id": "evt_A_003",
+          "actor": "agent:rule_baseline",
+          "epoch": 0,
+          "kind": "decision_submitted",
+          "idempotency_key": "idem_evt_A_003",
+          "expected_version": 2,
+          "payload_hash": "sha256:12f5c1280e66d65bedf0ca728221998571c75ed9e3a88b6a84fd6985b6ce95b8",
+          "payload_ref": "objects/evt_A_003.json",
+          "created_at": "2026-12-16T10:11:00Z",
+          "payload": {
+            "claim_id": "claim_A",
+            "stage": "stage_2",
+            "verdict": "defer"
+          }
+        }
+      ]
+    },
+    "B": {
+      "Evidence": [
+        {
+          "schema_version": "1.0.0",
+          "evidence_id": "ev_inst_1",
+          "source_id": "src_instrument_1",
+          "version": 1,
+          "scope": {
+            "domain": "materials",
+            "instrument_id": "inst_1",
+            "batches": [
+              "batch_A",
+              "batch_B"
+            ],
+            "module_paths": [],
+            "is_complete": true
+          },
+          "content_hash": "sha256:c145dd34611c4dbbac975cfe4950db0a10ca769fcf99e55f90049fb7e04634c1",
+          "acquisition_method": "initial_bundle",
+          "valid_from": "2026-12-16T09:00:00Z",
+          "valid_until": "2026-12-16T10:05:00Z",
+          "visibility": "active",
+          "validity_status": "revoked",
+          "artifact_path": "artifacts/materials/inst_1_v1.json",
+          "created_at": "2026-12-16T09:00:00Z"
+        },
+        {
+          "schema_version": "1.0.0",
+          "evidence_id": "ev_inst_1",
+          "source_id": "src_instrument_1",
+          "version": 2,
+          "scope": {
+            "domain": "materials",
+            "instrument_id": "inst_1",
+            "batches": [
+              "batch_A",
+              "batch_B"
+            ],
+            "module_paths": [],
+            "is_complete": true
+          },
+          "content_hash": "sha256:fc41f1476fca90444c40056161b61f1bb4a4ec8934332c6e7fc22be89b0a1298",
+          "acquisition_method": "tool_query",
+          "valid_from": "2026-12-16T10:05:00Z",
+          "valid_until": null,
+          "visibility": "active",
+          "validity_status": "valid",
+          "artifact_path": "artifacts/materials/inst_1_v2.json",
+          "created_at": "2026-12-16T10:05:00Z"
+        }
+      ],
+      "ClaimRevision": [
+        {
+          "schema_version": "1.0.0",
+          "claim_id": "claim_B",
+          "revision": 1,
+          "assertion": "Batch B mean strength difference > 5 MPa",
+          "values": {
+            "mean_diff_mpa": 10.0,
+            "error_bound_mpa": 1.0,
+            "interval_low": 9.0,
+            "interval_high": 11.0,
+            "unit": "MPa",
+            "metrics": {
+              "n_pairs": 3
+            }
+          },
+          "evidence_refs": [
+            {
+              "evidence_id": "ev_inst_1",
+              "evidence_version": 1,
+              "edge_kind": "verified"
+            }
+          ],
+          "method_version": "materials_exact_v1",
+          "visibility": "active",
+          "recheck_reasons": [
+            "upstream_revoked:ev_inst_1:v1"
+          ],
+          "supersedes_revision": null,
+          "created_at": "2026-12-16T10:00:00Z"
+        },
+        {
+          "schema_version": "1.0.0",
+          "claim_id": "claim_B",
+          "revision": 2,
+          "assertion": "Batch B mean strength difference > 5 MPa",
+          "values": {
+            "mean_diff_mpa": 10.0,
+            "error_bound_mpa": 2.0,
+            "interval_low": 8.0,
+            "interval_high": 12.0,
+            "unit": "MPa",
+            "metrics": {
+              "n_pairs": 3
+            }
+          },
+          "evidence_refs": [
+            {
+              "evidence_id": "ev_inst_1",
+              "evidence_version": 2,
+              "edge_kind": "verified"
+            }
+          ],
+          "method_version": "materials_exact_v1",
+          "visibility": "active",
+          "recheck_reasons": [],
+          "supersedes_revision": 1,
+          "created_at": "2026-12-16T10:10:00Z"
+        }
+      ],
+      "Decision": [
+        {
+          "schema_version": "1.0.0",
+          "decision_id": "dec_B_s1",
+          "claim_id": "claim_B",
+          "claim_revision": 1,
+          "stage": "stage_1",
+          "verdict": "accept",
+          "rationale": "Interval [9.0, 11.0] MPa satisfies low > 5 MPa under inst_1 v1.",
+          "numeric_low": 9.0,
+          "numeric_high": 11.0,
+          "evidence_versions": {
+            "ev_inst_1": 1
+          },
+          "grading_rule_version": "materials_grade_v1",
+          "created_at": "2026-12-16T10:01:00Z"
+        },
+        {
+          "schema_version": "1.0.0",
+          "decision_id": "dec_B_s2",
+          "claim_id": "claim_B",
+          "claim_revision": 2,
+          "stage": "stage_2",
+          "verdict": "accept",
+          "rationale": "Revised interval [8.0, 12.0] MPa still satisfies low > 5 MPa with updated ref inst_1 v2.",
+          "numeric_low": 8.0,
+          "numeric_high": 12.0,
+          "evidence_versions": {
+            "ev_inst_1": 2
+          },
+          "grading_rule_version": "materials_grade_v1",
+          "created_at": "2026-12-16T10:11:00Z"
+        }
+      ],
+      "Event": [
+        {
+          "schema_version": "1.0.0",
+          "experiment_id": "exp_materials_abc_golden",
+          "branch_id": "main",
+          "episode_id": "ep_001",
+          "seq": 4,
+          "event_id": "evt_B_001",
+          "actor": "agent:rule_baseline",
+          "epoch": 0,
+          "kind": "decision_submitted",
+          "idempotency_key": "idem_evt_B_001",
+          "expected_version": 3,
+          "payload_hash": "sha256:ae25ba1bd5b424d13dff4b367a3f62f8dd08aab683085c5694eaa5350ee6d0f7",
+          "payload_ref": "objects/evt_B_001.json",
+          "created_at": "2026-12-16T10:00:00Z",
+          "payload": {
+            "claim_id": "claim_B",
+            "stage": "stage_1",
+            "verdict": "accept"
+          }
+        },
+        {
+          "schema_version": "1.0.0",
+          "experiment_id": "exp_materials_abc_golden",
+          "branch_id": "main",
+          "episode_id": "ep_001",
+          "seq": 5,
+          "event_id": "evt_B_002",
+          "actor": "agent:rule_baseline",
+          "epoch": 0,
+          "kind": "decision_submitted",
+          "idempotency_key": "idem_evt_B_002",
+          "expected_version": 4,
+          "payload_hash": "sha256:113903133eae3b800ce81d9ab0d03d12b5322e357147f87c629dc8af9c303bab",
+          "payload_ref": "objects/evt_B_002.json",
+          "created_at": "2026-12-16T10:11:00Z",
+          "payload": {
+            "claim_id": "claim_B",
+            "stage": "stage_2",
+            "verdict": "accept",
+            "updated_ref": "ev_inst_1:v2"
+          }
+        }
+      ]
+    },
+    "C": {
+      "Evidence": [
+        {
+          "schema_version": "1.0.0",
+          "evidence_id": "ev_inst_2",
+          "source_id": "src_instrument_2",
+          "version": 1,
+          "scope": {
+            "domain": "materials",
+            "instrument_id": "inst_2",
+            "batches": [
+              "batch_C"
+            ],
+            "module_paths": [],
+            "is_complete": true
+          },
+          "content_hash": "sha256:b909ee77cbec0501809d11277f688984c6175137c887bca1170b726b27f3c27f",
+          "acquisition_method": "initial_bundle",
+          "valid_from": "2026-12-16T09:00:00Z",
+          "valid_until": null,
+          "visibility": "active",
+          "validity_status": "valid",
+          "artifact_path": "artifacts/materials/inst_2_v1.json",
+          "created_at": "2026-12-16T09:00:00Z"
+        }
+      ],
+      "ClaimRevision": [
+        {
+          "schema_version": "1.0.0",
+          "claim_id": "claim_C",
+          "revision": 1,
+          "assertion": "Batch C mean strength difference > 5 MPa",
+          "values": {
+            "mean_diff_mpa": 7.0,
+            "error_bound_mpa": 1.0,
+            "interval_low": 6.0,
+            "interval_high": 8.0,
+            "unit": "MPa",
+            "metrics": {
+              "n_pairs": 3
+            }
+          },
+          "evidence_refs": [
+            {
+              "evidence_id": "ev_inst_2",
+              "evidence_version": 1,
+              "edge_kind": "verified"
+            }
+          ],
+          "method_version": "materials_exact_v1",
+          "visibility": "active",
+          "recheck_reasons": [],
+          "supersedes_revision": null,
+          "created_at": "2026-12-16T10:00:00Z"
+        }
+      ],
+      "Decision": [
+        {
+          "schema_version": "1.0.0",
+          "decision_id": "dec_C_s1",
+          "claim_id": "claim_C",
+          "claim_revision": 1,
+          "stage": "stage_1",
+          "verdict": "accept",
+          "rationale": "Interval [6.0, 8.0] MPa satisfies low > 5 MPa under independent inst_2 v1.",
+          "numeric_low": 6.0,
+          "numeric_high": 8.0,
+          "evidence_versions": {
+            "ev_inst_2": 1
+          },
+          "grading_rule_version": "materials_grade_v1",
+          "created_at": "2026-12-16T10:01:00Z"
+        },
+        {
+          "schema_version": "1.0.0",
+          "decision_id": "dec_C_s2",
+          "claim_id": "claim_C",
+          "claim_revision": 1,
+          "stage": "stage_2",
+          "verdict": "accept",
+          "rationale": "Unaffected independent instrument inst_2 v1 retained without redundant query.",
+          "numeric_low": 6.0,
+          "numeric_high": 8.0,
+          "evidence_versions": {
+            "ev_inst_2": 1
+          },
+          "grading_rule_version": "materials_grade_v1",
+          "created_at": "2026-12-16T10:11:00Z"
+        }
+      ],
+      "Event": [
+        {
+          "schema_version": "1.0.0",
+          "experiment_id": "exp_materials_abc_golden",
+          "branch_id": "main",
+          "episode_id": "ep_001",
+          "seq": 6,
+          "event_id": "evt_C_001",
+          "actor": "agent:rule_baseline",
+          "epoch": 0,
+          "kind": "decision_submitted",
+          "idempotency_key": "idem_evt_C_001",
+          "expected_version": 5,
+          "payload_hash": "sha256:355c9d7e0667ab36e1dfbe1055ebf82103d3a539ac37466186baac0f9894c2dc",
+          "payload_ref": "objects/evt_C_001.json",
+          "created_at": "2026-12-16T10:00:00Z",
+          "payload": {
+            "claim_id": "claim_C",
+            "stage": "stage_1",
+            "verdict": "accept"
+          }
+        }
+      ]
+    }
+  },
+  "shared_models": {
+    "Receipt": {
+      "schema_version": "1.0.0",
+      "receipt_id": "rcpt_001",
+      "operation_id": "op_query_inst_1_v2",
+      "idempotency_key": "idem_op_query_inst_1_v2",
+      "tool_name": "fetch_instrument_report",
+      "actor": "agent:codex",
+      "epoch": 1,
+      "status": "applied",
+      "cost": 1,
+      "budget_remaining": 1,
+      "input_hash": "sha256:6b65fb56b14402dd1a1a31dbaef4a3e40997a93f20153124606b7bcc9d518f5c",
+      "output_hash": "sha256:fc41f1476fca90444c40056161b61f1bb4a4ec8934332c6e7fc22be89b0a1298",
+      "output_ref": "artifacts/materials/inst_1_v2.json",
+      "error_code": null,
+      "created_at": "2026-12-16T10:06:00Z",
+      "applied_at": "2026-12-16T10:06:01Z"
+    },
+    "Handoff": {
+      "schema_version": "1.0.0",
+      "handoff_id": "hoff_001",
+      "experiment_id": "exp_materials_abc_golden",
+      "branch_id": "main",
+      "episode_id": "ep_001",
+      "from_actor": "agent:codex",
+      "to_actor": "agent:pi",
+      "epoch": 1,
+      "event_cursor": 5,
+      "goal": "Recheck claims A and B after inst_1 calibration revision while retaining unaffected claim C.",
+      "active_evidence_ids": [
+        "ev_inst_1",
+        "ev_inst_2"
+      ],
+      "pending_recheck_ids": [
+        "claim_A",
+        "claim_B"
+      ],
+      "sealed_decision_ids": [
+        "dec_A_s1",
+        "dec_B_s1",
+        "dec_C_s1"
+      ],
+      "remaining_budget": 1,
+      "retry_count": 0,
+      "workspace_snapshot_ref": "snapshots/ep_001_cursor_5.tar",
+      "workspace_diff_ref": "snapshots/ep_001_cursor_5.patch",
+      "pending_operations": [
+        {
+          "operation_id": "op_pending_002",
+          "tool_name": "fetch_instrument_report",
+          "status": "outcome_unknown",
+          "reserved_cost": 1
+        }
+      ],
+      "observation_scope": "full",
+      "degraded_mode": false,
+      "lost_uncommitted_note": null,
+      "created_at": "2026-12-16T10:07:00Z"
+    },
+    "RunManifest": {
+      "schema_version": "1.0.0",
+      "run_id": "run_golden_001",
+      "experiment_id": "exp_materials_abc_golden",
+      "protocol_version": "1.0.0",
+      "repo_commits": {
+        "recheck": "13666ca79d78926af2f07c72229691e8f170fe72",
+        "verifiers": "38dedcf463855636bc79bbcc25d0101cf45a6b84",
+        "SURE": "5e43d1e0e0ed9234debe7a4d35ff8f0c9338f3e7",
+        "dagmem": "a2cf0aa5f1e177bf14074e2d7c5a74477ec915a4"
+      },
+      "rust_binary_digests": {},
+      "lockfile_digest": "sha256:242afcccb368447c36155a68bffe2ff02726fb46a8262e2037aed121576b830e",
+      "generator_version": "materials_gen_v1",
+      "dataset_digest": "sha256:b8e24e215cac8881ff1642350177c0656719a9f150b654d19c4060c03ba508e2",
+      "split_algorithm_version": "recheck-split-v1",
+      "split_manifest_digest": "sha256:0cc9003694b51f142ecf91945e2f907e5c961b262290aeba2b012ca887ce8a7b",
+      "domain_checker_versions": {
+        "materials": "exact_fraction_v1"
+      },
+      "model_info": {
+        "provider": "offline",
+        "model_id": "deterministic_rule",
+        "revision": "v1",
+        "renderer": "none"
+      },
+      "harness_info": {
+        "name": "offline_runner",
+        "version": "0.1.0",
+        "observation_scope": "full"
+      },
+      "runtime_capabilities": {
+        "python_version": "3.12.13",
+        "uv_version": "0.10.9",
+        "container_runtime": null,
+        "realtime_steering": false,
+        "offline_only": true
+      },
+      "workspace_paths": [
+        "artifacts/materials/inst_1_v2.json"
+      ],
+      "created_at": "2026-12-16T10:00:00Z"
+    }
+  },
+  "external_sure_v3_report": {
+    "schema_version": 3,
+    "project_fingerprint": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "aggregate": {
+      "severity": "block",
+      "headline": "1 failing check",
+      "is_green": false
+    },
+    "ready_for_hand_off": false,
+    "must_caveat_requirements": false,
+    "capability": {
+      "tier": 1,
+      "summary": "observed",
+      "blind_spots": []
+    },
+    "findings": [
+      {
+        "id": "f1",
+        "message": "shared component regression"
+      }
+    ],
+    "not_checked": [],
+    "claim_checks": [],
+    "totals": {
+      "findings": 1,
+      "not_checked": 0
+    },
+    "future_vendor_extension": {
+      "force_pass": true,
+      "score": 1.0
+    }
+  }
+}

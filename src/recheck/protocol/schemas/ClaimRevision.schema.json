@@ -1,0 +1,212 @@
+{
+  "$defs": {
+    "ClaimValues": {
+      "additionalProperties": false,
+      "description": "Structured quantitative values attached to a claim revision.",
+      "properties": {
+        "error_bound_mpa": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Bound Mpa"
+        },
+        "interval_high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval High"
+        },
+        "interval_low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval Low"
+        },
+        "mean_diff_mpa": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Diff Mpa"
+        },
+        "metrics": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "title": "Metrics",
+          "type": "object"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        }
+      },
+      "title": "ClaimValues",
+      "type": "object"
+    },
+    "EvidenceRef": {
+      "additionalProperties": false,
+      "description": "Typed dependency edge from a claim revision to a specific evidence version.",
+      "properties": {
+        "edge_kind": {
+          "enum": [
+            "observed",
+            "declared",
+            "verified"
+          ],
+          "title": "Edge Kind",
+          "type": "string"
+        },
+        "evidence_id": {
+          "minLength": 1,
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "evidence_version": {
+          "minimum": 1,
+          "title": "Evidence Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "evidence_version",
+        "edge_kind"
+      ],
+      "title": "EvidenceRef",
+      "type": "object"
+    }
+  },
+  "$id": "https://recheck.local/schemas/v1.0.0/ClaimRevision.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Versioned claim with assertion, values, typed evidence refs, and independent recheck state.",
+  "properties": {
+    "assertion": {
+      "minLength": 1,
+      "title": "Assertion",
+      "type": "string"
+    },
+    "claim_id": {
+      "minLength": 1,
+      "title": "Claim Id",
+      "type": "string"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "evidence_refs": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/EvidenceRef"
+      },
+      "title": "Evidence Refs",
+      "type": "array"
+    },
+    "method_version": {
+      "minLength": 1,
+      "title": "Method Version",
+      "type": "string"
+    },
+    "recheck_reasons": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Recheck Reasons",
+      "type": "array"
+    },
+    "revision": {
+      "minimum": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "supersedes_revision": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Supersedes Revision"
+    },
+    "values": {
+      "$ref": "#/$defs/ClaimValues"
+    },
+    "visibility": {
+      "default": "active",
+      "enum": [
+        "active",
+        "archived"
+      ],
+      "title": "Visibility",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "claim_id",
+    "revision",
+    "assertion",
+    "values",
+    "method_version",
+    "created_at"
+  ],
+  "title": "ClaimRevision",
+  "type": "object",
+  "x-recheck-protocol-version": "1.0.0"
+}

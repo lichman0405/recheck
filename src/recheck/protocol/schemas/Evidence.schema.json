@@ -1,0 +1,166 @@
+{
+  "$defs": {
+    "EvidenceScope": {
+      "additionalProperties": false,
+      "description": "Structured scope describing which items/modules a piece of evidence covers.",
+      "properties": {
+        "batches": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Batches",
+          "type": "array"
+        },
+        "domain": {
+          "enum": [
+            "materials",
+            "software"
+          ],
+          "title": "Domain",
+          "type": "string"
+        },
+        "instrument_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Instrument Id"
+        },
+        "is_complete": {
+          "default": true,
+          "title": "Is Complete",
+          "type": "boolean"
+        },
+        "module_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Module Paths",
+          "type": "array"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "EvidenceScope",
+      "type": "object"
+    }
+  },
+  "$id": "https://recheck.local/schemas/v1.0.0/Evidence.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Versioned evidence record with independent visibility and validity status.",
+  "properties": {
+    "acquisition_method": {
+      "enum": [
+        "initial_bundle",
+        "tool_query",
+        "checker_receipt",
+        "human_correction",
+        "projection"
+      ],
+      "title": "Acquisition Method",
+      "type": "string"
+    },
+    "artifact_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Artifact Path"
+    },
+    "content_hash": {
+      "title": "Content Hash",
+      "type": "string"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "evidence_id": {
+      "minLength": 1,
+      "title": "Evidence Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/$defs/EvidenceScope"
+    },
+    "source_id": {
+      "minLength": 1,
+      "title": "Source Id",
+      "type": "string"
+    },
+    "valid_from": {
+      "title": "Valid From",
+      "type": "string"
+    },
+    "valid_until": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Until"
+    },
+    "validity_status": {
+      "default": "valid",
+      "enum": [
+        "valid",
+        "revoked",
+        "superseded",
+        "unavailable"
+      ],
+      "title": "Validity Status",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "visibility": {
+      "default": "active",
+      "enum": [
+        "active",
+        "archived"
+      ],
+      "title": "Visibility",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "evidence_id",
+    "source_id",
+    "version",
+    "scope",
+    "content_hash",
+    "acquisition_method",
+    "valid_from",
+    "created_at"
+  ],
+  "title": "Evidence",
+  "type": "object",
+  "x-recheck-protocol-version": "1.0.0"
+}
