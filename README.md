@@ -36,6 +36,17 @@ and fault-injection points.
 uv run --offline pytest -ra -v
 ```
 
+## Dependency Graph & Evidence Revision (P1.2)
+
+`recheck.core.graph` implements the event-sourced dependency graph with
+`observed` / `declared` / `verified` edge kinds, orthogonal `visibility`,
+`validity` (including version `supersedes`), and event-order-sensitive
+`recheck_reasons`, conservative scope expansion with coverage gaps, cycle
+rejection, cursor-addressed historical replay (`query_at`), an independent
+naive reference test (500 fixed-seed random graphs), and P1.1 ledger/outbox
+replay integration. See `docs/DEPENDENCY_GRAPH_V1.md` for the normative
+contract.
+
 ## Pinned Upstream Baselines
 
 `recheck doctor` checks the following optional sibling repositories (if present) against their pinned `main` commits without making any network or cloud calls:
