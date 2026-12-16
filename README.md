@@ -76,3 +76,39 @@ uv run --offline python tests/materials_differential_runner.py \
   --seed 20261216 --count 500 --output /tmp/materials_differential_500.json
 uv run --offline pytest -ra -v
 ```
+
+## Verifiers Native Runner (P2.2)
+
+The locked Verifiers build (`38dedcf463855636bc79bbcc25d0101cf45a6b84`,
+wheel `verifiers-0.5.2.dev29-py3-none-any.whl`, SHA-256
+`182d43c2a183e61c00e229392b5f33935ac90b3038bbd093669597853caae7bf`) is
+integrated natively through the top-level plugin package `recheck_materials`
+(`__all__ = ["RecheckMaterialsEnv", "RecheckMaterialsTaskset"]`). It provides:
+
+- a `verifiers.v1.Taskset` / `Task` with strictly public Stage-1 and Stage-2
+  `TaskData` (opaque `scenario_id` only; private scenarios stay in a
+  server/scoring-side store);
+- a task-level MCP `Toolset` exposing `fetch_instrument_report` whose budget,
+  idempotency and immutable receipts live atomically in the P1.1 SQLite WAL
+  `EventLedger` (never Verifiers' shared last-write-wins `state`);
+- a custom `verifiers.v1.Env` orchestrating Stage-1 seal → Stage-2 notice +
+  controlled tool rollout → `MaterialsGrader` finalization from persisted
+  receipts;
+- JSONL Trace export with saved receipt manifests/ledger copies and
+  `python -m recheck.runners.offline` cold-start rescoring;
+- `recheck.verifiers_lock` metadata/wheel-SHA verification helpers.
+
+Core modules and `recheck doctor` still work without `verifiers` installed.
+See `docs/VERIFIERS_RUNNER_V1.md` for the complete contract.
+
+```bash
+# Core-only environment (no verifiers installed)
+uv sync --frozen --offline --python 3.12
+uv run --offline recheck doctor --json
+uv run --offline pytest -m "not verifiers" -ra
+
+# Locked Verifiers environment (wheel verified offline)
+# uv venv --python 3.12 /tmp/venv
+# uv pip install --offline "$RECHECK_VERIFIERS_WHEEL" -e . pytest pytest-asyncio
+# /tmp/venv/bin/python -m pytest -ra
+```

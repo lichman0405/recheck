@@ -22,8 +22,11 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/recheck"]
+packages = ["src/recheck", "src/recheck_materials"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "verifiers: integration tests that require the installed verifiers package (run with pytest -m verifiers)",
+]
