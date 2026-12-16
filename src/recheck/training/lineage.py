@@ -1528,20 +1528,67 @@ class TrainingLineageStore:
 
     # -- release gate -------------------------------------------------------
 
-    def _batch_evidence_ids(self, batch: BatchNode) -> set[str]:
-        evidence_ids: set[str] = set()
+    def _batch_reachable_trajectories(self, batch: BatchNode) -> list[TrajectoryNode]:
+        """Return trajectories reachable from a batch by id OR by shared group."""
+        by_id: dict[str, TrajectoryNode] = {}
         for trajectory_id in batch.trajectory_ids:
             trajectory = self.get_trajectory(trajectory_id)
             if trajectory is not None:
-                evidence_ids.update(trajectory.evidence_ids)
-        return evidence_ids
+                by_id[trajectory.trajectory_id] = trajectory
+        group_ids = set(batch.group_ids)
+        if group_ids:
+            for trajectory in self._all_trajectories():
+                if trajectory.group_id in group_ids:
+                    by_id[trajectory.trajectory_id] = trajectory
+        return [by_id[tid] for tid in sorted(by_id)]
 
-    def _batch_is_tainted(self, batch: BatchNode) -> tuple[bool, set[str]]:
-        tainted_evidence: set[str] = set()
-        for evidence_id in self._batch_evidence_ids(batch):
+    def _revoked_evidence_by_raw_event(self) -> dict[str, list[EvidenceNode]]:
+        rows = self._conn.execute(
+            "SELECT * FROM evidence_nodes WHERE status != 'active' ORDER BY evidence_id"
+        ).fetchall()
+        index: dict[str, list[EvidenceNode]] = {}
+        for row in rows:
+            evidence = self._row_to_evidence(row)
+            index.setdefault(evidence.raw_event_id, []).append(evidence)
+        return index
+
+    def _trajectory_tainted_evidence(
+        self,
+        trajectory: TrajectoryNode,
+        revoked_by_raw_event: Mapping[str, Sequence[EvidenceNode]],
+    ) -> set[str]:
+        tainted: set[str] = set()
+        for evidence_id in trajectory.evidence_ids:
             evidence = self.get_evidence(evidence_id)
             if evidence is None or evidence.status != "active":
-                tainted_evidence.add(evidence_id)
+                tainted.add(evidence_id)
+        for raw_event_id in trajectory.raw_event_ids:
+            for evidence in revoked_by_raw_event.get(raw_event_id, ()):
+                tainted.add(evidence.evidence_id)
+        return tainted
+
+    def _batch_evidence_ids(self, batch: BatchNode) -> set[str]:
+        evidence_ids: set[str] = set()
+        for trajectory in self._batch_reachable_trajectories(batch):
+            evidence_ids.update(trajectory.evidence_ids)
+        return evidence_ids
+
+    def _batch_tainted_evidence(
+        self,
+        batch: BatchNode,
+        revoked_by_raw_event: Mapping[str, Sequence[EvidenceNode]] | None = None,
+    ) -> set[str]:
+        if revoked_by_raw_event is None:
+            revoked_by_raw_event = self._revoked_evidence_by_raw_event()
+        tainted_evidence: set[str] = set()
+        for trajectory in self._batch_reachable_trajectories(batch):
+            tainted_evidence.update(
+                self._trajectory_tainted_evidence(trajectory, revoked_by_raw_event)
+            )
+        return tainted_evidence
+
+    def _batch_is_tainted(self, batch: BatchNode) -> tuple[bool, set[str]]:
+        tainted_evidence = self._batch_tainted_evidence(batch)
         return (batch.status != "active" or bool(tainted_evidence), tainted_evidence)
 
     def evaluate_checkpoint_release(self, checkpoint_id: str) -> ReleaseVerdict:
@@ -1557,45 +1604,31 @@ class TrainingLineageStore:
         tainted_evidence_ids: set[str] = set()
         tainted_ancestors: set[str] = set()
         checkpoint_tainted: dict[str, bool] = {}
+        ancestor_tainted = False
         for cp in chain:
-            cp_tainted = cp.release_status == "blocked_tainted"
+            direct_tainted = cp.release_status == "blocked_tainted"
             for batch_id in cp.batch_ids:
                 batch = self.get_batch(batch_id)
                 if batch is None:
-                    cp_tainted = True
+                    direct_tainted = True
                     tainted_batch_ids.add(batch_id)
                     continue
                 is_tainted, evidence_ids = self._batch_is_tainted(batch)
                 if is_tainted:
-                    cp_tainted = True
+                    direct_tainted = True
                     tainted_batch_ids.add(batch_id)
                     tainted_evidence_ids.update(evidence_ids)
+            cp_tainted = direct_tainted or ancestor_tainted
             checkpoint_tainted[cp.checkpoint_id] = cp_tainted
             if cp.checkpoint_id != checkpoint.checkpoint_id and cp_tainted:
                 tainted_ancestors.add(cp.checkpoint_id)
-        # Propagate ancestor taint into self.
-        parent = checkpoint.parent_checkpoint_id
-        if parent is not None and any(
-            checkpoint_tainted.get(cp.checkpoint_id, False)
-            for cp in chain[:-1]
-        ):
-            checkpoint_tainted[checkpoint.checkpoint_id] = True
+            ancestor_tainted = cp_tainted
         blocked = bool(
             checkpoint_tainted.get(checkpoint.checkpoint_id, False)
             or checkpoint.release_status == "blocked_tainted"
             or tainted_batch_ids
             or tainted_evidence_ids
         )
-        # Include tainted evidence status from already-revoked evidence reachable via chain.
-        for cp in chain:
-            for batch_id in cp.batch_ids:
-                batch = self.get_batch(batch_id)
-                if batch is None:
-                    continue
-                for evidence_id in self._batch_evidence_ids(batch):
-                    evidence = self.get_evidence(evidence_id)
-                    if evidence is None or evidence.status != "active":
-                        tainted_evidence_ids.add(evidence_id)
         trace = self.trace_checkpoint_to_raw_events(checkpoint.checkpoint_id)
 
         provenance: list[dict[str, Any]] = []
@@ -1613,18 +1646,24 @@ class TrainingLineageStore:
             referencing_batches: set[str] = set()
             referencing_groups: set[str] = set()
             referencing_trajectories: set[str] = set()
+            provenance_raw_event_ids: set[str] = set(trace["raw_event_ids"])
+            provenance_raw_event_ids.add(evidence.raw_event_id)
             for cp in chain:
                 for batch_id in cp.batch_ids:
                     batch = self.get_batch(batch_id)
-                    if batch is None or evidence_id not in self._batch_evidence_ids(batch):
+                    if batch is None:
                         continue
-                    referencing_batches.add(batch_id)
-                    referencing_groups.update(batch.group_ids)
-                    for trajectory_id in batch.trajectory_ids:
-                        trajectory = self.get_trajectory(trajectory_id)
-                        if trajectory is not None and evidence_id in trajectory.evidence_ids:
-                            referencing_trajectories.add(trajectory_id)
-                            referencing_groups.add(trajectory.group_id)
+                    for trajectory in self._batch_reachable_trajectories(batch):
+                        references = evidence_id in trajectory.evidence_ids or (
+                            evidence.raw_event_id in trajectory.raw_event_ids
+                        )
+                        if not references:
+                            continue
+                        referencing_batches.add(batch_id)
+                        referencing_groups.update(batch.group_ids)
+                        referencing_trajectories.add(trajectory.trajectory_id)
+                        referencing_groups.add(trajectory.group_id)
+                        provenance_raw_event_ids.update(trajectory.raw_event_ids)
             provenance.append(
                 {
                     "evidence_id": evidence.evidence_id,
@@ -1639,7 +1678,7 @@ class TrainingLineageStore:
                         "batch_ids": sorted(referencing_batches),
                         "group_ids": sorted(referencing_groups),
                         "trajectory_ids": sorted(referencing_trajectories),
-                        "raw_event_ids": trace["raw_event_ids"],
+                        "raw_event_ids": sorted(provenance_raw_event_ids),
                     },
                 }
             )

@@ -39,7 +39,8 @@ cleanly.
 
 The frozen training config lives at
 `src/recheck/training/configs/prime_rl_recheck_v1.toml`. It pins an 8× RTX 3090
-single-step RL smoke run with an open-weight Qwen model, `group_size = 4`,
+single-step RL smoke run (`target_host_alias = "gpu-baremetal-8x3090"`) with an
+open-weight Qwen model, `group_size = 4`,
 `shared_writable_memory = false`, `allowed_splits = ["train"]`,
 assistant-only loss masking (`mask_roles_excluded = ["system", "user", "tool",
 "template", "reviewer"]`), raw-precision behavior logprob stream
@@ -60,9 +61,10 @@ The nine frozen reason codes:
 
 1. `nan_or_non_finite_reward` — NaN/±Inf/None/non-numeric/bool in component
    value, weight, weighted product, running sum or final reward.
-2. `reward_score_overflow` — final reward or weighted product/aggregate outside
-   `[reward_min, reward_max]`, missing reward/components, or declared vs
-   recomputed mismatch beyond `reward_tolerance` (`1e-9`).
+2. `reward_score_overflow` — final reward, component value or weighted
+   product/aggregate outside `[reward_min, reward_max]`, component weight
+   outside `[0.0, 1.0]`, missing reward/components, or declared vs recomputed
+   mismatch beyond `reward_tolerance` (`1e-9`).
 3. `missing_or_zero_padded_logprob` — every sampled (`loss_mask == 1`) token
    needs finite real `behavior_logprob <= 0.0`, `logprob_present[i] is True`
    and `logprob_source == "behavior_policy"`. A genuine deterministic token
@@ -72,7 +74,8 @@ The nine frozen reason codes:
    integer `0/1` (booleans forbidden); at least one sampled token; every
    `loss_mask == 1` token is `assistant_sampled` (rejects system/user/tool/
    template/reviewer/shared-prefix leaks); `assistant_sampled` tokens and
-   `sampled_positions` metadata must align with the mask.
+   `sampled_positions` metadata must align with the mask (sequence order must
+   match exactly; out-of-order, duplicated or shifted positions are rejected).
 5. `mixed_policy_version` — all samples in a group and all generation turns
    must share the expected `policy_version`, `policy_checkpoint_id`, `model_id`
    and `renderer_version`.
@@ -91,7 +94,10 @@ The nine frozen reason codes:
    `SplitAssignmentResult` (any key mode, including reviewer formal splits via
    `build_split_registry_from_assignment`) or an explicit
    `SplitEntityRegistry`. Unknown or non-`train` scenario/group/family/raw
-   source/pair entities are rejected; self-declaring `split="train"` is never
+   source/pair entities are rejected; when built from a frozen manifest,
+   scenario/family/raw-source/pair membership is additionally bound to the
+   exact `SplitGroupEntry` of the declared group (`entity_group_binding_mismatch`
+   rejects cross-group splicing); self-declaring `split="train"` is never
    trusted; shared writable memory, duplicate `branch_id`/`memory_store_id`
    within a group, missing branch/memory ids, and group scenario/family mixing
    are rejected.
@@ -130,7 +136,10 @@ TrajectoryNode -> BatchNode -> CheckpointNode` lineage in SQLite WAL.
   `clean_retrain_base_checkpoints`.
 * `evaluate_checkpoint_release(checkpoint_id)` returns a `ReleaseVerdict`
   (`release_allowed`, `status`, `error_code`, tainted ids, provenance and
-  recommended clean base). Tainted checkpoints return
+  recommended clean base). Batch taint and provenance cover trajectories
+  reachable both by explicit id and by shared `group_id`, and match revoked
+  evidence via either `evidence_ids` or `raw_event_ids`. Ancestor taint is
+  propagated hop-by-hop along the checkpoint chain. Tainted checkpoints return
   `error_code="RECHECK_E_LINEAGE_TAINTED"`; `assert_checkpoint_releasable`
   raises `ProtocolError` with that code.
 

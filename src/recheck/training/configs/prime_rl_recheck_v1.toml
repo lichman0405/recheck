@@ -19,7 +19,7 @@ harbor_extra_pinned = "0.24.0"
 prime_rl_python_requirement = "~=3.12.0"
 
 [hardware]
-target_host_alias = "work-server"
+target_host_alias = "gpu-baremetal-8x3090"
 gpu_count = 8
 gpu_model = "NVIDIA RTX 3090"
 gpu_vram_gb = 24

@@ -229,6 +229,14 @@ class SplitEntityRegistry:
     raw_source_splits: Mapping[str, str] = field(default_factory=dict)
     pair_splits: Mapping[str, str] = field(default_factory=dict)
     conflicting_entities: tuple[str, ...] = ()
+    # Optional entity -> frozen split-group membership bindings. Populated by
+    # ``build_split_registry_from_assignment`` so cross-group splicing of
+    # entities from different SplitGroupEntry records is rejected. Manually
+    # constructed registries may leave these empty (backward compatible).
+    scenario_to_group: Mapping[str, str] = field(default_factory=dict)
+    group_families: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    group_raw_sources: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    group_pairs: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for attr in (
@@ -237,9 +245,15 @@ class SplitEntityRegistry:
             "family_splits",
             "raw_source_splits",
             "pair_splits",
+            "scenario_to_group",
         ):
             value = getattr(self, attr)
             object.__setattr__(self, attr, dict(value))
+        for attr in ("group_families", "group_raw_sources", "group_pairs"):
+            value = getattr(self, attr)
+            object.__setattr__(
+                self, attr, {key: tuple(members) for key, members in value.items()}
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -249,6 +263,16 @@ class SplitEntityRegistry:
             "raw_source_splits": dict(self.raw_source_splits),
             "pair_splits": dict(self.pair_splits),
             "conflicting_entities": list(self.conflicting_entities),
+            "scenario_to_group": dict(self.scenario_to_group),
+            "group_families": {
+                key: list(value) for key, value in self.group_families.items()
+            },
+            "group_raw_sources": {
+                key: list(value) for key, value in self.group_raw_sources.items()
+            },
+            "group_pairs": {
+                key: list(value) for key, value in self.group_pairs.items()
+            },
         }
 
 
@@ -284,6 +308,11 @@ def build_split_registry_from_assignment(
     raw_pairs: list[tuple[str, str]] = []
     pair_pairs: list[tuple[str, str]] = []
     conflicts: set[str] = set()
+    scenario_to_group: dict[str, str] = {}
+    conflicting_scenarios: set[str] = set()
+    group_families: dict[str, set[str]] = {}
+    group_raw_sources: dict[str, set[str]] = {}
+    group_pair_bindings: dict[str, set[str]] = {}
 
     for group in manifest.groups:
         gid = group.group_id
@@ -299,6 +328,12 @@ def build_split_registry_from_assignment(
             continue
         group_pairs.append((gid, split))
         for sid in group.scenario_ids:
+            existing_group = scenario_to_group.get(sid)
+            if existing_group is not None and existing_group != gid:
+                conflicts.add(f"binding:scenario_to_group:{sid}")
+                conflicting_scenarios.add(sid)
+            elif sid not in conflicting_scenarios:
+                scenario_to_group[sid] = gid
             group_scenario_split = assignment.scenario_splits.get(sid)
             if group_scenario_split is None:
                 scenario_pairs.append((sid, split))
@@ -307,12 +342,17 @@ def build_split_registry_from_assignment(
                 scenario_pairs.append((sid, group_scenario_split))
             else:
                 scenario_pairs.append((sid, split))
+        group_families.setdefault(gid, set()).update(group.family_ids)
+        group_raw_sources.setdefault(gid, set()).update(group.raw_source_ids)
+        group_pair_bindings.setdefault(gid, set()).update(group.pair_ids)
         for fam in group.family_ids:
             family_pairs.append((fam, split))
         for src in group.raw_source_ids:
             raw_pairs.append((src, split))
         for pid in group.pair_ids:
             pair_pairs.append((pid, split))
+    for sid in conflicting_scenarios:
+        scenario_to_group[sid] = "__conflicting_group__"
 
     # Include any scenario explicitly present in scenario_splits but not in manifest.
     for sid, split in assignment.scenario_splits.items():
@@ -325,6 +365,14 @@ def build_split_registry_from_assignment(
         raw_source_splits=_aggregate_split_map(raw_pairs, conflicts, "raw_source"),
         pair_splits=_aggregate_split_map(pair_pairs, conflicts, "pair"),
         conflicting_entities=tuple(sorted(conflicts)),
+        scenario_to_group=scenario_to_group,
+        group_families={gid: tuple(sorted(values)) for gid, values in group_families.items()},
+        group_raw_sources={
+            gid: tuple(sorted(values)) for gid, values in group_raw_sources.items()
+        },
+        group_pairs={
+            gid: tuple(sorted(values)) for gid, values in group_pair_bindings.items()
+        },
     )
 
 
@@ -343,6 +391,34 @@ def _merge_registries(a: SplitEntityRegistry, b: SplitEntityRegistry) -> SplitEn
                 out[key] = ma[key] if key in ma else mb[key]
         return out
 
+    def merge_binding_scalars(name: str) -> dict[str, str]:
+        ma: Mapping[str, str] = getattr(a, name)
+        mb: Mapping[str, str] = getattr(b, name)
+        out: dict[str, str] = {}
+        for key in set(ma) | set(mb):
+            if key in ma and key in mb and ma[key] != mb[key]:
+                out[key] = "__conflicting_group__"
+                conflicts.add(f"binding:{name}:{key}")
+            else:
+                out[key] = ma[key] if key in ma else mb[key]
+        return out
+
+    def merge_binding_members(name: str) -> dict[str, tuple[str, ...]]:
+        ma: Mapping[str, tuple[str, ...]] = getattr(a, name)
+        mb: Mapping[str, tuple[str, ...]] = getattr(b, name)
+        out: dict[str, tuple[str, ...]] = {}
+        for key in set(ma) | set(mb):
+            if key in ma and key in mb:
+                va, vb = tuple(ma[key]), tuple(mb[key])
+                if va != vb:
+                    conflicts.add(f"binding:{name}:{key}")
+                    out[key] = tuple(sorted(set(va) & set(vb)))
+                else:
+                    out[key] = va
+            else:
+                out[key] = tuple(ma[key] if key in ma else mb[key])
+        return out
+
     return SplitEntityRegistry(
         scenario_splits=merge_maps("scenario_splits"),
         group_splits=merge_maps("group_splits"),
@@ -350,6 +426,10 @@ def _merge_registries(a: SplitEntityRegistry, b: SplitEntityRegistry) -> SplitEn
         raw_source_splits=merge_maps("raw_source_splits"),
         pair_splits=merge_maps("pair_splits"),
         conflicting_entities=tuple(sorted(conflicts)),
+        scenario_to_group=merge_binding_scalars("scenario_to_group"),
+        group_families=merge_binding_members("group_families"),
+        group_raw_sources=merge_binding_members("group_raw_sources"),
+        group_pairs=merge_binding_members("group_pairs"),
     )
 
 
@@ -725,6 +805,33 @@ class GroupAdmissionGate:
                 )
             if value_num is None or weight_num is None:
                 continue
+
+            if value_num < cfg.reward_min or value_num > cfg.reward_max:
+                all_components_valid = False
+                reasons.append(
+                    self._reason(
+                        RejectionCode.REWARD_SCORE_OVERFLOW,
+                        sid,
+                        f"reward component {comp_name!r} value {value_num!r} outside "
+                        f"[{cfg.reward_min}, {cfg.reward_max}]",
+                        subcode="component_value_out_of_range",
+                        field=f"reward_components[{idx}].value",
+                        index=idx,
+                    )
+                )
+            if weight_num < 0.0 or weight_num > 1.0:
+                all_components_valid = False
+                reasons.append(
+                    self._reason(
+                        RejectionCode.REWARD_SCORE_OVERFLOW,
+                        sid,
+                        f"reward component {comp_name!r} weight {weight_num!r} outside "
+                        "[0.0, 1.0]",
+                        subcode="component_weight_out_of_range",
+                        field=f"reward_components[{idx}].weight",
+                        index=idx,
+                    )
+                )
 
             product = value_num * weight_num
             if not math.isfinite(product):
@@ -1136,7 +1243,7 @@ class GroupAdmissionGate:
                             field="sampled_positions",
                         )
                     )
-                elif sorted(sampled_positions) != sampled_indices:
+                elif list(sampled_positions) != sampled_indices:
                     reasons.append(
                         self._reason(
                             RejectionCode.MASK_MISALIGNMENT,
@@ -1950,6 +2057,72 @@ class GroupAdmissionGate:
                             field="pair_id",
                         )
                     )
+
+        # Frozen SplitGroupEntry membership bindings: entities must belong to
+        # the declared group, not merely share the same split label.
+        if isinstance(group_id, str) and group_id:
+            if (
+                isinstance(scenario_id, str)
+                and scenario_id in registry.scenario_to_group
+                and registry.scenario_to_group[scenario_id] != group_id
+            ):
+                reasons.append(
+                    self._reason(
+                        RejectionCode.CROSS_SPLIT_CONTAMINATION,
+                        sid,
+                        f"scenario_id {scenario_id!r} belongs to frozen group "
+                        f"{registry.scenario_to_group[scenario_id]!r}, "
+                        f"not declared group_id {group_id!r}",
+                        subcode="entity_group_binding_mismatch",
+                        field="scenario_id",
+                    )
+                )
+            if group_id in registry.group_families:
+                allowed_families = registry.group_families[group_id]
+                if isinstance(family_id, str) and family_id not in allowed_families:
+                    reasons.append(
+                        self._reason(
+                            RejectionCode.CROSS_SPLIT_CONTAMINATION,
+                            sid,
+                            f"family_id {family_id!r} is not a member of frozen group "
+                            f"{group_id!r}: {list(allowed_families)}",
+                            subcode="entity_group_binding_mismatch",
+                            field="family_id",
+                        )
+                    )
+            if group_id in registry.group_raw_sources:
+                allowed_sources = registry.group_raw_sources[group_id]
+                if isinstance(raw_sources, (list, tuple)):
+                    for source_id in raw_sources:
+                        if not isinstance(source_id, str) or not source_id:
+                            continue
+                        if source_id not in allowed_sources:
+                            reasons.append(
+                                self._reason(
+                                    RejectionCode.CROSS_SPLIT_CONTAMINATION,
+                                    sid,
+                                    f"raw_source_id {source_id!r} is not a member of frozen "
+                                    f"group {group_id!r}: {list(allowed_sources)}",
+                                    subcode="entity_group_binding_mismatch",
+                                    field="raw_source_ids",
+                                )
+                            )
+            if (
+                pair_id is not None
+                and group_id in registry.group_pairs
+                and isinstance(pair_id, str)
+                and pair_id not in registry.group_pairs[group_id]
+            ):
+                reasons.append(
+                    self._reason(
+                        RejectionCode.CROSS_SPLIT_CONTAMINATION,
+                        sid,
+                        f"pair_id {pair_id!r} is not a member of frozen group "
+                        f"{group_id!r}: {list(registry.group_pairs[group_id])}",
+                        subcode="entity_group_binding_mismatch",
+                        field="pair_id",
+                    )
+                )
         return reasons
 
     # -- group-level invariants --------------------------------------------

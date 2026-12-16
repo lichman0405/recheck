@@ -342,3 +342,16 @@ def test_live_verifiers_compatibility_matches_lock() -> None:
     assert result["reason"] == "ok"
     assert result["expected_commit"] == PINNED_VERIFIERS_COMMIT
     assert result["expected_wheel_sha256"] == PINNED_VERIFIERS_WHEEL_SHA256
+
+
+def test_gpu_target_host_alias_is_accurate() -> None:
+    loaded = load_and_validate_training_config()
+    assert loaded.data["hardware"]["target_host_alias"] == "gpu-baremetal-8x3090"
+    assert loaded.data["hardware"]["target_host_alias"] != "work-server"
+    assert loaded.data["hardware"]["gpu_count"] == 8
+    assert "RTX 3090" in loaded.data["hardware"]["gpu_model"]
+
+    mutated = _mutate(("hardware", "target_host_alias"), "work-server")
+    with pytest.raises(ProtocolError) as exc_info:
+        validate_training_config(mutated)
+    assert exc_info.value.code == ProtocolErrorCode.TRAINING_CONFIG_INVALID

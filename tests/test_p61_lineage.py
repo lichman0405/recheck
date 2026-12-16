@@ -712,3 +712,137 @@ def test_release_gate_unknown_checkpoint_raises(tmp_path: Path) -> None:
         store.assert_checkpoint_releasable("nope")
     assert exc2.value.code == ProtocolErrorCode.LINEAGE_UNKNOWN_NODE
     store.close()
+
+
+# ---------------------------------------------------------------------------
+# P6.1 round-02 adversarial regression probes
+# ---------------------------------------------------------------------------
+
+
+def test_release_gate_sibling_trajectory_revocation_has_full_provenance(
+    tmp_path: Path,
+) -> None:
+    """PROBE_5B: sibling trajectory in same group taints batch and is traced."""
+    path = tmp_path / "sibling.sqlite3"
+    store = TrainingLineageStore(path)
+    store.record_admission_decision(_admitted("g_shared"))
+    _register_evidence(store, "ev_g_x", "evt-g-x")
+    _register_evidence(store, "ev_g_y", "evt-g-y")
+    _register_trajectory(
+        store, "t_gx", "g_shared", ("ev_g_x",), ("evt-g-x",)
+    )
+    _register_trajectory(
+        store, "t_gy", "g_shared", ("ev_g_y",), ("evt-g-y",)
+    )
+    _register_batch(store, "b_gy", 1, ("g_shared",), ("t_gy",))
+    _register_checkpoint(store, "ckpt_gy", None, ("b_gy",), 1)
+
+    impact = store.revoke_evidence(
+        "ev_g_x",
+        reason="upstream evidence withdrawn",
+        revocation_event_id="rev_g_x",
+    )
+    assert impact.affected_trajectories == ("t_gx",)
+    assert impact.affected_groups == ("g_shared",)
+    assert impact.affected_batches == ("b_gy",)
+    assert impact.affected_checkpoints == ("ckpt_gy",)
+
+    verdict = store.evaluate_checkpoint_release("ckpt_gy")
+    assert verdict.release_allowed is False
+    assert verdict.error_code == ProtocolErrorCode.LINEAGE_TAINTED.value
+    assert verdict.tainted_evidence_ids == ("ev_g_x",)
+    assert verdict.tainted_batch_ids == ("b_gy",)
+    assert verdict.provenance
+    entry = next(
+        item for item in verdict.provenance if item["evidence_id"] == "ev_g_x"
+    )
+    assert entry["raw_event_id"] == "evt-g-x"
+    assert entry["chain"]["batch_ids"] == ["b_gy"]
+    assert entry["chain"]["group_ids"] == ["g_shared"]
+    assert entry["chain"]["trajectory_ids"] == ["t_gx"]
+    assert entry["chain"]["lineage_order"] == ["ckpt_gy"]
+    assert "evt-g-x" in entry["chain"]["raw_event_ids"]
+    store.close()
+
+
+def test_release_gate_raw_event_id_revocation_has_full_provenance(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "raw_event.sqlite3"
+    store = TrainingLineageStore(path)
+    store.record_admission_decision(_admitted("g_raw"))
+    _register_evidence(store, "ev_target", "evt-shared-target")
+    _register_evidence(store, "ev_placeholder", "evt-placeholder")
+    _register_trajectory(
+        store,
+        "t_raw",
+        "g_raw",
+        ("ev_placeholder",),
+        ("evt-shared-target",),
+    )
+    _register_batch(store, "b_raw", 1, ("g_raw",), ("t_raw",))
+    _register_checkpoint(store, "ckpt_raw", None, ("b_raw",), 1)
+
+    impact = store.revoke_evidence(
+        "ev_target",
+        reason="raw event revoked",
+        revocation_event_id="rev_target",
+    )
+    assert "t_raw" in impact.affected_trajectories
+    assert impact.affected_batches == ("b_raw",)
+    assert impact.affected_checkpoints == ("ckpt_raw",)
+
+    verdict = store.evaluate_checkpoint_release("ckpt_raw")
+    assert verdict.release_allowed is False
+    assert verdict.error_code == ProtocolErrorCode.LINEAGE_TAINTED.value
+    assert verdict.tainted_evidence_ids == ("ev_target",)
+    assert verdict.tainted_batch_ids == ("b_raw",)
+    entry = next(
+        item for item in verdict.provenance if item["evidence_id"] == "ev_target"
+    )
+    assert entry["raw_event_id"] == "evt-shared-target"
+    assert entry["chain"]["batch_ids"] == ["b_raw"]
+    assert entry["chain"]["group_ids"] == ["g_raw"]
+    assert entry["chain"]["trajectory_ids"] == ["t_raw"]
+    assert "evt-shared-target" in entry["chain"]["raw_event_ids"]
+    store.close()
+
+
+def test_release_gate_propagates_ancestor_taint_even_with_stale_cache(
+    tmp_path: Path,
+) -> None:
+    world = build_world(tmp_path, name="stale_status.sqlite3")
+    store: TrainingLineageStore = world["store"]
+    store.revoke_evidence(
+        "ev_shared_1",
+        reason="upstream revision",
+        revocation_event_id="rev_stale",
+    )
+    store.close()
+
+    # Simulate stale cached release_status columns on all tainted checkpoints.
+    conn = sqlite3.connect(str(world["path"]))
+    try:
+        conn.execute(
+            "UPDATE checkpoint_nodes SET release_status = 'eligible' "
+            "WHERE checkpoint_id IN ('ckpt_step1', 'ckpt_step2', 'ckpt_step3')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = TrainingLineageStore(world["path"])
+    step3 = reopened.evaluate_checkpoint_release("ckpt_step3")
+    assert step3.release_allowed is False
+    assert step3.error_code == ProtocolErrorCode.LINEAGE_TAINTED.value
+    assert step3.tainted_ancestor_checkpoints == ("ckpt_step1", "ckpt_step2")
+    assert step3.recommended_clean_base_checkpoint == "base_ckpt"
+    assert step3.tainted_evidence_ids == ("ev_shared_1",)
+    assert step3.tainted_batch_ids == ("batch_1",)
+    assert step3.provenance
+    assert any(
+        item["evidence_id"] == "ev_shared_1"
+        and item["raw_event_id"] == "evt-raw-shared-1"
+        for item in step3.provenance
+    )
+    reopened.close()

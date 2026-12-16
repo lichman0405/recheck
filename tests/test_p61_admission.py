@@ -1275,3 +1275,200 @@ def test_admission_config_from_frozen_training_config() -> None:
     decision = gate.evaluate_group(short_group)
     assert decision.admitted is False
     assert "group_size_mismatch" in {reason.subcode for reason in decision.reasons}
+
+
+# ---------------------------------------------------------------------------
+# P6.1 round-02 adversarial regression probes
+# ---------------------------------------------------------------------------
+
+
+def test_split_registry_entity_group_binding_rejects_cross_group_splicing() -> None:
+    descriptors = [
+        ScenarioDescriptor(
+            scenario_id="bind_scn_a",
+            domain="materials",
+            family_id="bind_fam_a",
+            raw_source_ids=("bind_src_a",),
+            pair_id="bind_pair_a",
+        ),
+        ScenarioDescriptor(
+            scenario_id="bind_scn_b",
+            domain="software",
+            family_id="bind_fam_b",
+            raw_source_ids=("bind_src_b",),
+            pair_id="bind_pair_b",
+        ),
+    ]
+    manifest = build_split_manifest(descriptors, key_mode="formal_grader")
+    assert len(manifest.groups) == 2
+    group_for = {
+        sid: group.group_id for group in manifest.groups for sid in group.scenario_ids
+    }
+    group_a = group_for["bind_scn_a"]
+    group_b = group_for["bind_scn_b"]
+    assert group_a != group_b
+
+    assignment = SplitAssignmentResult(
+        manifest=manifest,
+        group_splits={group_a: "train", group_b: "train"},
+        scenario_splits={d.scenario_id: "train" for d in descriptors},
+    )
+    registry = build_split_registry_from_assignment(assignment)
+    assert registry.scenario_to_group["bind_scn_a"] == group_a
+    assert registry.scenario_to_group["bind_scn_b"] == group_b
+    assert registry.group_families[group_a] == ("bind_fam_a",)
+    assert registry.group_raw_sources[group_a] == ("bind_src_a",)
+    assert registry.group_pairs[group_a] == ("bind_pair_a",)
+
+    # Manually constructed legacy registry keeps empty binding maps.
+    assert REGISTRY.scenario_to_group == {}
+    assert REGISTRY.group_families == {}
+
+    scen_a = FakeScenario("bind_scn_a", "bind_fam_a", ("bind_src_a",), "bind_pair_a")
+    scen_b = FakeScenario("bind_scn_b", "bind_fam_b", ("bind_src_b",), "bind_pair_b")
+    gate = GroupAdmissionGate(
+        AdmissionConfig(expected_identity=IDENTITY, split_assignment=assignment)
+    )
+    assert gate.evaluate_group(make_group(scen_a, group_a, prefix="bind_a")).admitted is True
+    assert gate.evaluate_group(make_group(scen_b, group_b, prefix="bind_b")).admitted is True
+
+    # PROBE_1F: samples from group_a spliced into group_b while claiming group_b/fam_b.
+    probe_1f = mutate_all_samples(
+        make_group(scen_a, group_b, prefix="probe1f"), family_id="bind_fam_b"
+    )
+    decision_1f = gate.evaluate_group(probe_1f)
+    assert decision_1f.admitted is False
+    assert "cross_split_contamination" in decision_1f.reason_codes
+    assert "entity_group_binding_mismatch" in {
+        reason.subcode for reason in decision_1f.reasons
+    }
+
+    # Each individual entity binding dimension must also reject mismatches.
+    valid_b = make_group(scen_b, group_b, prefix="binddim")
+    binding_variants: list[tuple[str, RolloutGroup]] = [
+        (
+            "family_mismatch",
+            replace(
+                mutate_all_samples(valid_b, family_id="bind_fam_a"),
+                family_id="bind_fam_a",
+            ),
+        ),
+        (
+            "raw_source_mismatch",
+            mutate_all_samples(valid_b, raw_source_ids=("bind_src_a",)),
+        ),
+        (
+            "pair_mismatch",
+            mutate_all_samples(valid_b, pair_id="bind_pair_a"),
+        ),
+    ]
+    scenario_variant = mutate_all_samples(
+        make_group(scen_a, group_b, prefix="bindscn"),
+        family_id="bind_fam_b",
+        raw_source_ids=("bind_src_b",),
+        pair_id="bind_pair_b",
+    )
+    binding_variants.append(("scenario_mismatch", scenario_variant))
+    for name, group in binding_variants:
+        decision = gate.evaluate_group(group)
+        assert decision.admitted is False, name
+        assert "cross_split_contamination" in decision.reason_codes, name
+        assert "entity_group_binding_mismatch" in {
+            reason.subcode for reason in decision.reasons
+        }, (name, [reason.subcode for reason in decision.reasons])
+
+
+def test_sampled_positions_order_and_duplicates_rejected() -> None:
+    base = make_group(SCEN_T1, GROUP_A1, prefix="posorder")
+    stream = stream_of(base, 0)
+    positions = tuple(stream.sampled_positions)
+    assert len(positions) >= 2
+    reversed_positions = tuple(reversed(positions))
+    assert reversed_positions != positions
+    duplicate_positions = positions[:-1] + (positions[0],)
+    shifted_positions = tuple(pos + 1 for pos in positions)
+    for name, bad_positions in (
+        ("reversed", reversed_positions),
+        ("duplicate", duplicate_positions),
+        ("shifted", shifted_positions),
+    ):
+        decision = decide(mutate_stream(base, 0, sampled_positions=bad_positions))
+        assert decision.admitted is False, name
+        assert "mask_misalignment" in decision.reason_codes, name
+        assert "sampled_positions_mismatch" in {
+            reason.subcode for reason in decision.reasons
+        }, (name, [reason.subcode for reason in decision.reasons])
+    # Exact order matching loss_mask remains admitted.
+    exact = mutate_stream(base, 0, sampled_positions=positions)
+    assert decide(exact).admitted is True
+
+
+def test_reward_component_value_and_weight_ranges_rejected() -> None:
+    base = make_group(SCEN_T1, GROUP_A1, prefix="cmprange")
+    negative_both = mutate_sample(
+        base,
+        0,
+        reward_components=(RewardComponent("a", -0.5, -1.0),),
+        final_reward=0.5,
+    )
+    value_above = mutate_sample(
+        base,
+        0,
+        reward_components=(RewardComponent("a", 2.0, 0.25),),
+        final_reward=0.5,
+    )
+    huge_value_tiny_weight = mutate_sample(
+        base,
+        0,
+        reward_components=(RewardComponent("a", 1e100, 1e-100),),
+        final_reward=1.0,
+    )
+    cases: list[tuple[str, RolloutGroup, set[str]]] = [
+        (
+            "negative_value_and_weight",
+            negative_both,
+            {"component_value_out_of_range", "component_weight_out_of_range"},
+        ),
+        (
+            "value_above_range_masked_by_low_weight",
+            value_above,
+            {"component_value_out_of_range"},
+        ),
+        (
+            "huge_value_tiny_weight_product_one",
+            huge_value_tiny_weight,
+            {"component_value_out_of_range"},
+        ),
+    ]
+    for name, group, expected_subcodes in cases:
+        decision = decide(group)
+        assert decision.admitted is False, name
+        assert "reward_score_overflow" in decision.reason_codes, name
+        subcodes = {reason.subcode for reason in decision.reasons}
+        assert expected_subcodes <= subcodes, (name, subcodes)
+
+    # Boundary weights 0.0 and 1.0 remain valid.
+    boundary = mutate_sample(
+        base,
+        0,
+        reward_components=(
+            RewardComponent("a", 0.0, 1.0),
+            RewardComponent("b", 1.0, 0.0),
+        ),
+        final_reward=0.0,
+    )
+    assert decide(boundary).admitted is True
+
+    # Non-finite weighted product still emits both nan_or_non_finite_reward
+    # and reward_score_overflow in addition to component range reasons.
+    overflow = replace_component(
+        make_group(SCEN_T1, GROUP_A1, prefix="ovf2"), 0, 0, RewardComponent("stage1", 1e308, 2.0)
+    )
+    overflow_decision = decide(overflow)
+    assert overflow_decision.admitted is False
+    assert "nan_or_non_finite_reward" in overflow_decision.reason_codes
+    assert "reward_score_overflow" in overflow_decision.reason_codes
+    overflow_subcodes = {reason.subcode for reason in overflow_decision.reasons}
+    assert "component_value_out_of_range" in overflow_subcodes
+    assert "component_weight_out_of_range" in overflow_subcodes
+    assert "weighted_product_non_finite" in overflow_subcodes

@@ -66,7 +66,7 @@ TRAINING_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parent / "configs" 
 
 # Canonical SHA-256 of the parsed frozen TOML document (sorted compact JSON).
 TRAINING_CONFIG_SHA256: Final[str] = (
-    "sha256:12a5f2332fdf47ff590077a375343225cac605085991cf60ea0a243160d28a69"
+    "sha256:98272c0a7fe4c742a08a9cabe9973b7d477765d855252dfbb8272c846198250f"
 )
 
 _GIT_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -655,7 +655,12 @@ def validate_training_config(data: Mapping[str, Any]) -> dict[str, Any]:
             "target_nodes",
         ),
     )
-    _require_str(hardware, "target_host_alias", path="hardware", allowed=("work-server",))
+    _require_str(
+        hardware,
+        "target_host_alias",
+        path="hardware",
+        allowed=("gpu-baremetal-8x3090", "gpu-server"),
+    )
     gpu_count = _require_int(hardware, "gpu_count", path="hardware", minimum=1)
     if gpu_count != 8:
         _config_error(
