@@ -3,6 +3,7 @@
 from recheck.memory.ablation import (
     ARM_NAMES,
     encode_scenario_into_ledger,
+    render_category_markdown_table,
     render_markdown_table,
     run_ablation,
     score_proposals,
@@ -92,6 +93,7 @@ __all__ = [
     "memory_events_from_ledger_events",
     "rebuild_projector",
     "record_memory_event",
+    "render_category_markdown_table",
     "render_markdown_table",
     "resolve_dagmem_bin",
     "run_ablation",

@@ -203,13 +203,20 @@ def run_ablation(
     aggregate = {
         name: _aggregate_arm(results_by_arm[name], truth_by_scenario) for name in arm_names
     }
+    by_category: dict[str, dict[str, Any]] = {}
+    for category in sorted({scenario.category for scenario in scenarios}):
+        by_category[category] = {}
+        for name in arm_names:
+            subset = [r for r in results_by_arm[name] if r.category == category]
+            by_category[category][name] = _aggregate_arm(subset, truth_by_scenario)
     return {
-        "schema_version": "recheck.p41.ablation.v1",
+        "schema_version": "recheck.p41.ablation.v2",
         "seed": scenarios[0].seed if scenarios else None,
         "scenario_count": len(scenarios),
         "token_rule": TOKEN_RULE_V1,
         "token_rule_name": "TOKEN_RULE_V1 ceil(unicode_chars/4)",
         "arms": aggregate,
+        "by_category": by_category,
         "per_scenario": per_scenario,
         "total_elapsed_ms": elapsed_ms,
     }
@@ -217,6 +224,7 @@ def run_ablation(
 
 def write_summary_csv(results: dict[str, Any], path: Path) -> None:
     columns = [
+        "category",
         "arm",
         "scenario_count",
         "truth_total",
@@ -245,10 +253,16 @@ def write_summary_csv(results: dict[str, Any], path: Path) -> None:
     for arm_name in ARM_NAMES:
         if arm_name not in results["arms"]:
             continue
-        row = {"arm": arm_name, **results["arms"][arm_name]}
+        row = {"category": "ALL", "arm": arm_name, **results["arms"][arm_name]}
         writer.writerow({key: row.get(key) for key in columns})
+    for category in sorted(results.get("by_category", {})):
+        for arm_name in ARM_NAMES:
+            agg = results["by_category"][category].get(arm_name)
+            if agg is None:
+                continue
+            row = {"category": category, "arm": arm_name, **agg}
+            writer.writerow({key: row.get(key) for key in columns})
     path.write_text(buffer.getvalue(), encoding="utf-8")
-
 
 def render_markdown_table(results: dict[str, Any]) -> str:
     headers = [
@@ -292,9 +306,57 @@ def render_markdown_table(results: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def render_category_markdown_table(results: dict[str, Any]) -> str:
+    headers = [
+        "Category",
+        "Arm",
+        "Scenarios",
+        "Truth",
+        "Proposed",
+        "TP",
+        "FP",
+        "FN",
+        "Missed recheck rate",
+        "Recheck precision",
+        "Recheck recall",
+        "Mischange rate",
+    ]
+    lines = [
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join(["---"] * len(headers)) + " |",
+    ]
+    for category in sorted(results.get("by_category", {})):
+        for arm_name in ARM_NAMES:
+            agg = results["by_category"][category].get(arm_name)
+            if agg is None:
+                continue
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        f"`{category}`",
+                        f"`{arm_name}`",
+                        str(agg["scenario_count"]),
+                        str(agg["truth_total"]),
+                        str(agg["proposed_total"]),
+                        str(agg["true_positives"]),
+                        str(agg["false_positives"]),
+                        str(agg["false_negatives"]),
+                        f"{agg['missed_recheck_rate']:.4f}",
+                        f"{agg['recheck_precision']:.4f}",
+                        f"{agg['recheck_recall']:.4f}",
+                        f"{agg['mischange_rate']:.4f}",
+                    ]
+                )
+                + " |"
+            )
+    return "\n".join(lines)
+
+
 __all__ = [
     "ARM_NAMES",
     "encode_scenario_into_ledger",
+    "render_category_markdown_table",
     "render_markdown_table",
     "run_ablation",
     "score_proposals",

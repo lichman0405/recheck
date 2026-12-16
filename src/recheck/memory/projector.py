@@ -5,18 +5,24 @@ Design invariants (see docs/MEMORY_V1.md):
 1. The P1.1 ``Ledger`` is the sole source of truth. The projector's SQLite state
    (event<->dagmem mappings, independent visibility table, watermarks) is a
    derived cache that can be deleted and rebuilt from ledger events.
-2. Each ``(experiment_id, branch_id)`` pair owns an independent dagmem store,
-   so writes/revocations/confirmations on one branch never leak to another.
+2. Each full scope triple ``(experiment_id, branch_id, episode_id)`` owns an
+   independent dagmem store and isolated projector state rows, so multiple
+   independent episodes under the same branch never collide or leak into one
+   another (even when they reuse logical record ids).
 3. ``visibility`` (``active`` / ``archived``) lives in the projector's own
    table and is orthogonal to dagmem validity/recheck state. Archiving never
    calls dagmem ``status set``.
-4. Before any read, the projector compares its per-branch projected sequence
+4. Before any read, the projector compares its exact-scope projected sequence
    watermark with the ledger scope version. If the projection lags, reads fail
-   with ``RECHECK_E_PROJECTION_LAG`` until the outbox is caught up.
+   with ``RECHECK_E_PROJECTION_LAG`` until the outbox is caught up; an
+   unprojected episode reports ``projected_seq == 0`` and never borrows another
+   episode's watermark.
 5. Projection is outbox-driven with idempotent crash replay: dagmem ``put`` /
    ``status set`` side effects are reconciled through the orphan commit in
    ``dagmem log`` if a process died after the real write but before local state
-   / ledger acknowledgement.
+   / ledger acknowledgement. Orphan ``status set`` commits are verified against
+   the dagmem status_event object and ``status show`` target/status before
+   reconciliation.
 """
 
 from __future__ import annotations
@@ -54,10 +60,11 @@ _STATE_SCHEMA: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS branch_stores (
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
         store_dir TEXT NOT NULL,
         session_id TEXT,
         projected_seq INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (experiment_id, branch_id)
+        PRIMARY KEY (experiment_id, branch_id, episode_id)
     )
     """,
     """
@@ -73,19 +80,21 @@ _STATE_SCHEMA: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS event_mappings (
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
         event_id TEXT NOT NULL,
         ledger_seq INTEGER NOT NULL,
         memory_kind TEXT NOT NULL,
         logical_record_id TEXT,
         dagmem_id TEXT,
         dagmem_target_id TEXT,
-        PRIMARY KEY (experiment_id, branch_id, event_id)
+        PRIMARY KEY (experiment_id, branch_id, episode_id, event_id)
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS records (
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
         record_id TEXT NOT NULL,
         dagmem_record_id TEXT NOT NULL,
         record_type TEXT NOT NULL,
@@ -93,23 +102,25 @@ _STATE_SCHEMA: tuple[str, ...] = (
         ledger_seq INTEGER NOT NULL,
         supersedes TEXT,
         scope_json TEXT,
-        PRIMARY KEY (experiment_id, branch_id, record_id)
+        PRIMARY KEY (experiment_id, branch_id, episode_id, record_id)
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS visibility (
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
         record_id TEXT NOT NULL,
         visibility TEXT NOT NULL,
         updated_seq INTEGER NOT NULL,
-        PRIMARY KEY (experiment_id, branch_id, record_id)
+        PRIMARY KEY (experiment_id, branch_id, episode_id, record_id)
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS visibility_history (
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
         record_id TEXT NOT NULL,
         seq INTEGER NOT NULL,
         visibility TEXT NOT NULL
@@ -119,27 +130,30 @@ _STATE_SCHEMA: tuple[str, ...] = (
     CREATE TABLE IF NOT EXISTS applied_commits (
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
         commit_id TEXT NOT NULL,
         op TEXT NOT NULL,
         added_json TEXT NOT NULL,
         records_json TEXT NOT NULL,
-        PRIMARY KEY (experiment_id, branch_id, commit_id)
+        PRIMARY KEY (experiment_id, branch_id, episode_id, commit_id)
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS inflight (
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
         event_id TEXT NOT NULL,
-        PRIMARY KEY (experiment_id, branch_id, event_id)
+        PRIMARY KEY (experiment_id, branch_id, episode_id, event_id)
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS query_sessions (
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
         session_id TEXT NOT NULL,
-        PRIMARY KEY (experiment_id, branch_id)
+        PRIMARY KEY (experiment_id, branch_id, episode_id)
     )
     """,
 )
@@ -228,50 +242,61 @@ class DagmemProjector:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _store_dir_for(base_dir: Path, experiment_id: str, branch_id: str) -> Path:
-        digest = hashlib.sha256(f"{experiment_id}\x00{branch_id}".encode("utf-8")).hexdigest()
+    def _store_dir_for(
+        base_dir: Path, experiment_id: str, branch_id: str, episode_id: str
+    ) -> Path:
+        digest = hashlib.sha256(
+            f"{experiment_id}\x00{branch_id}\x00{episode_id}".encode("utf-8")
+        ).hexdigest()
         return base_dir / "stores" / f"dm_{digest[:24]}"
 
-    def _backend(self, experiment_id: str, branch_id: str) -> DagmemBackend:
-        key = (experiment_id, branch_id)
+    def _backend(self, experiment_id: str, branch_id: str, episode_id: str) -> DagmemBackend:
+        key = (experiment_id, branch_id, episode_id)
         cached = self._backends.get(key)
         if cached is not None:
             return cached
         row = self._conn.execute(
-            "SELECT store_dir, session_id FROM branch_stores WHERE experiment_id=? AND branch_id=?",
+            "SELECT store_dir, session_id FROM branch_stores "
+            "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
             key,
         ).fetchone()
         if row is None:
             raise ProtocolError(
                 ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
-                f"No dagmem store projected for branch {key!r}",
-                details={"experiment_id": experiment_id, "branch_id": branch_id},
+                f"No dagmem store projected for scope {key!r}",
+                details={
+                    "experiment_id": experiment_id,
+                    "branch_id": branch_id,
+                    "episode_id": episode_id,
+                },
             )
         raw = self._backend_factory(Path(row["store_dir"]))
         wrapped = _CountingBackend(raw, self.cli_counter)
         self._backends[key] = wrapped
         return wrapped
 
-    def _session(self, experiment_id: str, branch_id: str) -> str:
+    def _session(self, experiment_id: str, branch_id: str, episode_id: str) -> str:
         row = self._conn.execute(
-            "SELECT session_id FROM branch_stores WHERE experiment_id=? AND branch_id=?",
-            (experiment_id, branch_id),
+            "SELECT session_id FROM branch_stores "
+            "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
+            (experiment_id, branch_id, episode_id),
         ).fetchone()
         if row is None or not row["session_id"]:
             raise ProtocolError(
                 ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
-                f"Branch store session missing for {experiment_id!r}/{branch_id!r}",
+                f"Scope store session missing for {experiment_id!r}/{branch_id!r}/{episode_id!r}",
             )
         return str(row["session_id"])
 
-    def _query_session(self, experiment_id: str, branch_id: str) -> str:
+    def _query_session(self, experiment_id: str, branch_id: str, episode_id: str) -> str:
         row = self._conn.execute(
-            "SELECT session_id FROM query_sessions WHERE experiment_id=? AND branch_id=?",
-            (experiment_id, branch_id),
+            "SELECT session_id FROM query_sessions "
+            "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
+            (experiment_id, branch_id, episode_id),
         ).fetchone()
         if row is not None:
             return str(row["session_id"])
-        backend = self._ensure_store(experiment_id, branch_id)
+        backend = self._ensure_store(experiment_id, branch_id, episode_id)
         started = backend.session_start(
             harness="recheck-arm-query",
             model="recheck-arm-query",
@@ -283,23 +308,29 @@ class DagmemProjector:
         session_id = started["session"]
         with self._lock:
             self._conn.execute(
-                "INSERT INTO query_sessions(experiment_id, branch_id, session_id) VALUES (?,?,?) "
-                "ON CONFLICT(experiment_id, branch_id) DO UPDATE SET session_id=excluded.session_id",
-                (experiment_id, branch_id, session_id),
+                "INSERT INTO query_sessions(experiment_id, branch_id, episode_id, session_id) "
+                "VALUES (?,?,?,?) ON CONFLICT(experiment_id, branch_id, episode_id) "
+                "DO UPDATE SET session_id=excluded.session_id",
+                (experiment_id, branch_id, episode_id, session_id),
             )
         return session_id
 
-    def _ensure_store(self, experiment_id: str, branch_id: str) -> DagmemBackend:
-        key = (experiment_id, branch_id)
+    def _ensure_store(
+        self, experiment_id: str, branch_id: str, episode_id: str
+    ) -> DagmemBackend:
+        key = (experiment_id, branch_id, episode_id)
         if key in self._backends:
             return self._backends[key]
         row = self._conn.execute(
-            "SELECT store_dir, session_id FROM branch_stores WHERE experiment_id=? AND branch_id=?",
+            "SELECT store_dir, session_id FROM branch_stores "
+            "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
             key,
         ).fetchone()
         if row is not None:
-            return self._backend(experiment_id, branch_id)
-        store_dir = self._store_dir_for(self.base_dir, experiment_id, branch_id)
+            return self._backend(experiment_id, branch_id, episode_id)
+        store_dir = self._store_dir_for(
+            self.base_dir, experiment_id, branch_id, episode_id
+        )
         store_dir.mkdir(parents=True, exist_ok=True)
         raw = self._backend_factory(store_dir)
         wrapped = _CountingBackend(raw, self.cli_counter)
@@ -315,10 +346,11 @@ class DagmemProjector:
         session_id = started["session"]
         with self._lock:
             self._conn.execute(
-                "INSERT INTO branch_stores(experiment_id, branch_id, store_dir, session_id, projected_seq) "
-                "VALUES (?,?,?,?,0) ON CONFLICT(experiment_id, branch_id) DO UPDATE SET "
-                "store_dir=excluded.store_dir, session_id=excluded.session_id",
-                (experiment_id, branch_id, str(store_dir), session_id),
+                "INSERT INTO branch_stores("
+                "experiment_id, branch_id, episode_id, store_dir, session_id, projected_seq"
+                ") VALUES (?,?,?,?,?,0) ON CONFLICT(experiment_id, branch_id, episode_id) "
+                "DO UPDATE SET store_dir=excluded.store_dir, session_id=excluded.session_id",
+                (experiment_id, branch_id, episode_id, str(store_dir), session_id),
             )
         self._backends[key] = wrapped
         return wrapped
@@ -346,50 +378,62 @@ class DagmemProjector:
         )
         conn.execute(
             "UPDATE branch_stores SET projected_seq = MAX(projected_seq, ?) "
-            "WHERE experiment_id=? AND branch_id=?",
-            (seq, exp, branch),
+            "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
+            (seq, exp, branch, ep),
         )
 
-    def _mapping_exists(self, exp: str, branch: str, event_id: str) -> bool:
+    def _mapping_exists(self, exp: str, branch: str, ep: str, event_id: str) -> bool:
         row = self._conn.execute(
-            "SELECT 1 FROM event_mappings WHERE experiment_id=? AND branch_id=? AND event_id=?",
-            (exp, branch, event_id),
+            "SELECT 1 FROM event_mappings WHERE experiment_id=? AND branch_id=? "
+            "AND episode_id=? AND event_id=?",
+            (exp, branch, ep, event_id),
         ).fetchone()
         return row is not None
 
-    def _inflight_exists(self, exp: str, branch: str, event_id: str) -> bool:
+    def _inflight_exists(self, exp: str, branch: str, ep: str, event_id: str) -> bool:
         row = self._conn.execute(
-            "SELECT 1 FROM inflight WHERE experiment_id=? AND branch_id=? AND event_id=?",
-            (exp, branch, event_id),
+            "SELECT 1 FROM inflight WHERE experiment_id=? AND branch_id=? "
+            "AND episode_id=? AND event_id=?",
+            (exp, branch, ep, event_id),
         ).fetchone()
         return row is not None
 
-    def _mark_inflight(self, exp: str, branch: str, event_id: str) -> None:
+    def _mark_inflight(self, exp: str, branch: str, ep: str, event_id: str) -> None:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             self._conn.execute(
-                "INSERT OR IGNORE INTO inflight(experiment_id, branch_id, event_id) VALUES (?,?,?)",
-                (exp, branch, event_id),
+                "INSERT OR IGNORE INTO inflight(experiment_id, branch_id, episode_id, event_id) "
+                "VALUES (?,?,?,?)",
+                (exp, branch, ep, event_id),
             )
             self._conn.execute("COMMIT")
 
-    def _clear_inflight_tx(self, conn: sqlite3.Connection, exp: str, branch: str, event_id: str) -> None:
+    def _clear_inflight_tx(
+        self, conn: sqlite3.Connection, exp: str, branch: str, ep: str, event_id: str
+    ) -> None:
         conn.execute(
-            "DELETE FROM inflight WHERE experiment_id=? AND branch_id=? AND event_id=?",
-            (exp, branch, event_id),
+            "DELETE FROM inflight WHERE experiment_id=? AND branch_id=? "
+            "AND episode_id=? AND event_id=?",
+            (exp, branch, ep, event_id),
         )
 
-    def _record_row(self, exp: str, branch: str, record_id: str) -> dict[str, Any] | None:
+    def _record_row(
+        self, exp: str, branch: str, ep: str, record_id: str
+    ) -> dict[str, Any] | None:
         row = self._conn.execute(
-            "SELECT * FROM records WHERE experiment_id=? AND branch_id=? AND record_id=?",
-            (exp, branch, record_id),
+            "SELECT * FROM records WHERE experiment_id=? AND branch_id=? "
+            "AND episode_id=? AND record_id=?",
+            (exp, branch, ep, record_id),
         ).fetchone()
         return dict(row) if row is not None else None
 
-    def _visibility(self, conn: sqlite3.Connection, exp: str, branch: str, record_id: str) -> str:
+    def _visibility(
+        self, conn: sqlite3.Connection, exp: str, branch: str, ep: str, record_id: str
+    ) -> str:
         row = conn.execute(
-            "SELECT visibility FROM visibility WHERE experiment_id=? AND branch_id=? AND record_id=?",
-            (exp, branch, record_id),
+            "SELECT visibility FROM visibility WHERE experiment_id=? AND branch_id=? "
+            "AND episode_id=? AND record_id=?",
+            (exp, branch, ep, record_id),
         ).fetchone()
         return str(row["visibility"]) if row is not None else "active"
 
@@ -403,13 +447,14 @@ class DagmemProjector:
     # ------------------------------------------------------------------
 
     def _orphan_commits(
-        self, exp: str, branch: str, backend: DagmemBackend
+        self, exp: str, branch: str, ep: str, backend: DagmemBackend
     ) -> list[dict[str, Any]]:
         known = {
             str(row["commit_id"])
             for row in self._conn.execute(
-                "SELECT commit_id FROM applied_commits WHERE experiment_id=? AND branch_id=?",
-                (exp, branch),
+                "SELECT commit_id FROM applied_commits "
+                "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
+                (exp, branch, ep),
             ).fetchall()
         }
         log = backend.log()
@@ -427,6 +472,7 @@ class DagmemProjector:
         conn: sqlite3.Connection,
         exp: str,
         branch: str,
+        ep: str,
         commit_id: str | None,
         op: str,
         added: list[str],
@@ -435,17 +481,121 @@ class DagmemProjector:
         if not commit_id:
             return
         conn.execute(
-            "INSERT OR IGNORE INTO applied_commits(experiment_id, branch_id, commit_id, op, added_json, records_json) "
-            "VALUES (?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO applied_commits("
+            "experiment_id, branch_id, episode_id, commit_id, op, added_json, records_json"
+            ") VALUES (?,?,?,?,?,?,?)",
             (
                 exp,
                 branch,
+                ep,
                 commit_id,
                 op,
                 canonical_json_str(added),
                 canonical_json_str(records),
             ),
         )
+
+    def _read_store_object(
+        self, backend: DagmemBackend, object_id: str
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Read a raw dagmem object (kind + JSON payload) from the store if present."""
+        raw_id = str(object_id)
+        if not raw_id.startswith("b3:"):
+            return None
+        hex_id = raw_id[3:]
+        if len(hex_id) < 3:
+            return None
+        path = Path(backend.store) / "objects" / hex_id[:2] / hex_id[2:]
+        if not path.is_file():
+            return None
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ProtocolError(
+                ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+                f"Unable to read dagmem object {raw_id!r}: {exc}",
+            ) from exc
+        lines = content.splitlines()
+        if len(lines) < 2:
+            raise ProtocolError(
+                ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+                f"Malformed dagmem object {raw_id!r}",
+            )
+        kind = lines[0].strip()
+        try:
+            payload = json.loads("\n".join(lines[1:]))
+        except json.JSONDecodeError as exc:
+            raise ProtocolError(
+                ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+                f"Malformed JSON in dagmem object {raw_id!r}",
+            ) from exc
+        if not isinstance(payload, dict):
+            raise ProtocolError(
+                ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+                f"Dagmem object payload is not an object: {raw_id!r}",
+            )
+        return kind, payload
+
+    def _validate_orphan_status_event(
+        self,
+        *,
+        exp: str,
+        branch: str,
+        ep: str,
+        backend: DagmemBackend,
+        added_event_id: str,
+        dagmem_target_id: str,
+        dagmem_status: str,
+        ledger_event_id: str,
+    ) -> None:
+        """Verify an orphaned ``status set`` commit matches the replayed event."""
+        obj = self._read_store_object(backend, added_event_id)
+        if obj is not None:
+            kind, payload = obj
+            if (
+                kind != "status_event"
+                or str(payload.get("target")) != dagmem_target_id
+                or str(payload.get("status")) != dagmem_status
+            ):
+                raise ProtocolError(
+                    ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+                    "Orphan status event target/status does not match replayed status set",
+                    details={
+                        "event_id": ledger_event_id,
+                        "claimed_event_id": added_event_id,
+                        "object_kind": kind,
+                        "object_target": payload.get("target"),
+                        "object_status": payload.get("status"),
+                        "expected_target": dagmem_target_id,
+                        "expected_status": dagmem_status,
+                    },
+                )
+        try:
+            show = backend.status_show(
+                session=self._session(exp, branch, ep),
+                record_id=dagmem_target_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - surface as projection state corruption
+            raise ProtocolError(
+                ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+                "Unable to verify orphan status event against dagmem status show",
+                details={"event_id": ledger_event_id, "error": str(exc)[:300]},
+            ) from exc
+        if (
+            str(show.get("id")) != dagmem_target_id
+            or str(show.get("explicit")) != dagmem_status
+        ):
+            raise ProtocolError(
+                ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+                "Orphan status set state does not match replayed event",
+                details={
+                    "event_id": ledger_event_id,
+                    "expected_target": dagmem_target_id,
+                    "expected_status": dagmem_status,
+                    "found_id": show.get("id"),
+                    "found_explicit": show.get("explicit"),
+                },
+            )
 
     def _apply_memory_event(
         self,
@@ -458,16 +608,16 @@ class DagmemProjector:
         exp = ledger_event.experiment_id
         branch = ledger_event.branch_id
         ep = ledger_event.episode_id
-        if self._mapping_exists(exp, branch, ledger_event.event_id):
+        if self._mapping_exists(exp, branch, ep, ledger_event.event_id):
             with self._lock:
                 self._conn.execute("BEGIN IMMEDIATE")
                 self._advance_watermark_tx(self._conn, exp, branch, ep, ledger_event.seq)
                 self._conn.execute("COMMIT")
             return {"event_id": ledger_event.event_id, "skipped": True, "reconciled": False}
 
-        backend = self._ensure_store(exp, branch)
-        inflight = self._inflight_exists(exp, branch, ledger_event.event_id)
-        orphans = self._orphan_commits(exp, branch, backend) if inflight else []
+        backend = self._ensure_store(exp, branch, ep)
+        inflight = self._inflight_exists(exp, branch, ep, ledger_event.event_id)
+        orphans = self._orphan_commits(exp, branch, ep, backend) if inflight else []
         reconciled = False
         dagmem_id: str | None = None
         dagmem_target_id: str | None = None
@@ -480,7 +630,7 @@ class DagmemProjector:
             old_row = None
             if event.kind == "record_superseded":
                 assert event.supersedes is not None
-                old_row = self._record_row(exp, branch, event.supersedes)
+                old_row = self._record_row(exp, branch, ep, event.supersedes)
                 if old_row is None:
                     raise ProtocolError(
                         ProtocolErrorCode.MEMORY_UNKNOWN_RECORD,
@@ -489,7 +639,7 @@ class DagmemProjector:
                     )
             input_rows: list[dict[str, Any]] = []
             for dep in (*event.inputs, *event.verified_inputs):
-                row = self._record_row(exp, branch, dep)
+                row = self._record_row(exp, branch, ep, dep)
                 if row is None:
                     raise ProtocolError(
                         ProtocolErrorCode.MEMORY_UNKNOWN_RECORD,
@@ -547,14 +697,14 @@ class DagmemProjector:
                 }
                 if event.extra:
                     body["extra"] = event.extra
-                self._mark_inflight(exp, branch, ledger_event.event_id)
+                self._mark_inflight(exp, branch, ep, ledger_event.event_id)
                 self._fire(
                     fault_hook,
                     "before_dagmem_apply",
                     {"event_id": ledger_event.event_id, "kind": event.kind, "seq": ledger_event.seq},
                 )
                 result = backend.put(
-                    session=self._session(exp, branch),
+                    session=self._session(exp, branch, ep),
                     record_type=str(event.record_type),
                     body=body,
                     inputs=[str(row["dagmem_record_id"]) for row in input_rows],
@@ -574,37 +724,40 @@ class DagmemProjector:
                 )
             with self._lock:
                 self._conn.execute("BEGIN IMMEDIATE")
-                self._clear_inflight_tx(self._conn, exp, branch, ledger_event.event_id)
+                self._clear_inflight_tx(self._conn, exp, branch, ep, ledger_event.event_id)
                 self._conn.execute(
-                    "INSERT INTO event_mappings(experiment_id, branch_id, event_id, ledger_seq, memory_kind, "
-                    "logical_record_id, dagmem_id, dagmem_target_id) VALUES (?,?,?,?,?,?,?,?)",
-                    (exp, branch, ledger_event.event_id, ledger_event.seq, event.kind,
+                    "INSERT INTO event_mappings(experiment_id, branch_id, episode_id, event_id, "
+                    "ledger_seq, memory_kind, logical_record_id, dagmem_id, dagmem_target_id) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (exp, branch, ep, ledger_event.event_id, ledger_event.seq, event.kind,
                      event.record_id, dagmem_id, None),
                 )
                 self._conn.execute(
-                    "INSERT INTO records(experiment_id, branch_id, record_id, dagmem_record_id, record_type, "
-                    "text, ledger_seq, supersedes, scope_json) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (exp, branch, event.record_id, dagmem_id, event.record_type, event.text,
+                    "INSERT INTO records(experiment_id, branch_id, episode_id, record_id, "
+                    "dagmem_record_id, record_type, text, ledger_seq, supersedes, scope_json) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (exp, branch, ep, event.record_id, dagmem_id, event.record_type, event.text,
                      ledger_event.seq, event.supersedes,
                      canonical_json_str(event.scope) if event.scope is not None else None),
                 )
                 self._conn.execute(
-                    "INSERT INTO visibility(experiment_id, branch_id, record_id, visibility, updated_seq) "
-                    "VALUES (?,?,?,?,?) ON CONFLICT(experiment_id, branch_id, record_id) DO NOTHING",
-                    (exp, branch, event.record_id, "active", ledger_event.seq),
+                    "INSERT INTO visibility(experiment_id, branch_id, episode_id, record_id, "
+                    "visibility, updated_seq) VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(experiment_id, branch_id, episode_id, record_id) DO NOTHING",
+                    (exp, branch, ep, event.record_id, "active", ledger_event.seq),
                 )
                 self._conn.execute(
-                    "INSERT INTO visibility_history(experiment_id, branch_id, record_id, seq, visibility) "
-                    "VALUES (?,?,?,?,?)",
-                    (exp, branch, event.record_id, ledger_event.seq, "active"),
+                    "INSERT INTO visibility_history(experiment_id, branch_id, episode_id, record_id, "
+                    "seq, visibility) VALUES (?,?,?,?,?,?)",
+                    (exp, branch, ep, event.record_id, ledger_event.seq, "active"),
                 )
                 self._persist_commit_tx(
-                    self._conn, exp, branch, commit_id, commit_op, commit_added, commit_records
+                    self._conn, exp, branch, ep, commit_id, commit_op, commit_added, commit_records
                 )
                 self._advance_watermark_tx(self._conn, exp, branch, ep, ledger_event.seq)
                 self._conn.execute("COMMIT")
         elif event.kind in ("record_revoked", "record_confirmed"):
-            target_row = self._record_row(exp, branch, str(event.record_id))
+            target_row = self._record_row(exp, branch, ep, str(event.record_id))
             if target_row is None:
                 raise ProtocolError(
                     ProtocolErrorCode.MEMORY_UNKNOWN_RECORD,
@@ -622,26 +775,36 @@ class DagmemProjector:
                     )
                 orphan = orphans[0]
                 added = [str(x) for x in orphan.get("added", [])]
-                if not added:
+                if len(added) != 1:
                     raise ProtocolError(
                         ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
-                        "Orphan status commit has no added object",
+                        "Orphan status commit must add exactly one status event",
                     )
                 dagmem_id = added[0]
+                self._validate_orphan_status_event(
+                    exp=exp,
+                    branch=branch,
+                    ep=ep,
+                    backend=backend,
+                    added_event_id=dagmem_id,
+                    dagmem_target_id=dagmem_target_id,
+                    dagmem_status=dagmem_status,
+                    ledger_event_id=ledger_event.event_id,
+                )
                 commit_id = str(orphan["id"])
                 commit_op = "status set"
                 commit_added = added
                 commit_records = []
                 reconciled = True
             else:
-                self._mark_inflight(exp, branch, ledger_event.event_id)
+                self._mark_inflight(exp, branch, ep, ledger_event.event_id)
                 self._fire(
                     fault_hook,
                     "before_dagmem_apply",
                     {"event_id": ledger_event.event_id, "kind": event.kind, "seq": ledger_event.seq},
                 )
                 result = backend.status_set(
-                    session=self._session(exp, branch),
+                    session=self._session(exp, branch, ep),
                     record_id=dagmem_target_id,
                     status=dagmem_status,
                     reason=event.reason or f"recheck:{event.kind}",
@@ -659,15 +822,16 @@ class DagmemProjector:
                 )
             with self._lock:
                 self._conn.execute("BEGIN IMMEDIATE")
-                self._clear_inflight_tx(self._conn, exp, branch, ledger_event.event_id)
+                self._clear_inflight_tx(self._conn, exp, branch, ep, ledger_event.event_id)
                 self._conn.execute(
-                    "INSERT INTO event_mappings(experiment_id, branch_id, event_id, ledger_seq, memory_kind, "
-                    "logical_record_id, dagmem_id, dagmem_target_id) VALUES (?,?,?,?,?,?,?,?)",
-                    (exp, branch, ledger_event.event_id, ledger_event.seq, event.kind,
+                    "INSERT INTO event_mappings(experiment_id, branch_id, episode_id, event_id, "
+                    "ledger_seq, memory_kind, logical_record_id, dagmem_id, dagmem_target_id) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (exp, branch, ep, ledger_event.event_id, ledger_event.seq, event.kind,
                      event.record_id, dagmem_id, dagmem_target_id),
                 )
                 self._persist_commit_tx(
-                    self._conn, exp, branch, commit_id, commit_op, commit_added, commit_records
+                    self._conn, exp, branch, ep, commit_id, commit_op, commit_added, commit_records
                 )
                 self._advance_watermark_tx(self._conn, exp, branch, ep, ledger_event.seq)
                 self._conn.execute("COMMIT")
@@ -678,7 +842,7 @@ class DagmemProjector:
                     "Unexpected inflight state for visibility-only event",
                     details={"event_id": ledger_event.event_id},
                 )
-            target_row = self._record_row(exp, branch, str(event.record_id))
+            target_row = self._record_row(exp, branch, ep, str(event.record_id))
             if target_row is None:
                 raise ProtocolError(
                     ProtocolErrorCode.MEMORY_UNKNOWN_RECORD,
@@ -689,21 +853,23 @@ class DagmemProjector:
             with self._lock:
                 self._conn.execute("BEGIN IMMEDIATE")
                 self._conn.execute(
-                    "INSERT INTO event_mappings(experiment_id, branch_id, event_id, ledger_seq, memory_kind, "
-                    "logical_record_id, dagmem_id, dagmem_target_id) VALUES (?,?,?,?,?,?,?,?)",
-                    (exp, branch, ledger_event.event_id, ledger_event.seq, event.kind,
+                    "INSERT INTO event_mappings(experiment_id, branch_id, episode_id, event_id, "
+                    "ledger_seq, memory_kind, logical_record_id, dagmem_id, dagmem_target_id) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (exp, branch, ep, ledger_event.event_id, ledger_event.seq, event.kind,
                      event.record_id, None, None),
                 )
                 self._conn.execute(
-                    "INSERT INTO visibility(experiment_id, branch_id, record_id, visibility, updated_seq) "
-                    "VALUES (?,?,?,?,?) ON CONFLICT(experiment_id, branch_id, record_id) DO UPDATE SET "
+                    "INSERT INTO visibility(experiment_id, branch_id, episode_id, record_id, "
+                    "visibility, updated_seq) VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(experiment_id, branch_id, episode_id, record_id) DO UPDATE SET "
                     "visibility=excluded.visibility, updated_seq=excluded.updated_seq",
-                    (exp, branch, event.record_id, visibility, ledger_event.seq),
+                    (exp, branch, ep, event.record_id, visibility, ledger_event.seq),
                 )
                 self._conn.execute(
-                    "INSERT INTO visibility_history(experiment_id, branch_id, record_id, seq, visibility) "
-                    "VALUES (?,?,?,?,?)",
-                    (exp, branch, event.record_id, ledger_event.seq, visibility),
+                    "INSERT INTO visibility_history(experiment_id, branch_id, episode_id, record_id, "
+                    "seq, visibility) VALUES (?,?,?,?,?,?)",
+                    (exp, branch, ep, event.record_id, ledger_event.seq, visibility),
                 )
                 self._advance_watermark_tx(self._conn, exp, branch, ep, ledger_event.seq)
                 self._conn.execute("COMMIT")
@@ -787,34 +953,31 @@ class DagmemProjector:
 
     def projected_seq(self, scope: tuple[str, str, str]) -> int:
         exp, branch, ep = scope
-        stored = self._get_scope_watermark(self._conn, exp, branch, ep)
-        row = self._conn.execute(
-            "SELECT projected_seq FROM branch_stores WHERE experiment_id=? AND branch_id=?",
-            (exp, branch),
-        ).fetchone()
-        branch_seq = int(row["projected_seq"]) if row is not None else stored
-        return max(stored, branch_seq) if stored == 0 else stored
+        return self._get_scope_watermark(self._conn, exp, branch, ep)
 
     def branch_watermark(self, experiment_id: str, branch_id: str) -> int:
         row = self._conn.execute(
-            "SELECT projected_seq FROM branch_stores WHERE experiment_id=? AND branch_id=?",
+            "SELECT MAX(projected_seq) AS mx FROM branch_stores "
+            "WHERE experiment_id=? AND branch_id=?",
             (experiment_id, branch_id),
         ).fetchone()
-        branch_seq = int(row["projected_seq"]) if row is not None else 0
+        branch_seq = int(row["mx"]) if row is not None and row["mx"] is not None else 0
         scope_row = self._conn.execute(
-            "SELECT MAX(projected_seq) AS mx FROM scope_watermarks WHERE experiment_id=? AND branch_id=?",
+            "SELECT MAX(projected_seq) AS mx FROM scope_watermarks "
+            "WHERE experiment_id=? AND branch_id=?",
             (experiment_id, branch_id),
         ).fetchone()
-        return max(branch_seq, int(scope_row["mx"]) if scope_row and scope_row["mx"] is not None else 0)
+        return max(
+            branch_seq,
+            int(scope_row["mx"]) if scope_row and scope_row["mx"] is not None else 0,
+        )
 
     def check_fresh(self, scope: tuple[str, str, str]) -> dict[str, Any]:
         exp, branch, ep = scope
         ledger_version = self.ledger.get_scope_version(scope)
         scope_projected = self._get_scope_watermark(self._conn, exp, branch, ep)
         branch_projected = self.branch_watermark(exp, branch)
-        if scope_projected < ledger_version or (
-            branch_projected < ledger_version and scope_projected < ledger_version
-        ):
+        if scope_projected < ledger_version:
             raise ProtocolError(
                 ProtocolErrorCode.PROJECTION_LAG,
                 "Projection is behind the authoritative ledger scope version",
@@ -848,19 +1011,20 @@ class DagmemProjector:
     # Derived views and queries (watermark-guarded)
     # ------------------------------------------------------------------
 
-    def _branch_rows(self, exp: str, branch: str) -> list[sqlite3.Row]:
+    def _branch_rows(self, exp: str, branch: str, ep: str) -> list[sqlite3.Row]:
         return self._conn.execute(
-            "SELECT * FROM records WHERE experiment_id=? AND branch_id=? ORDER BY ledger_seq, record_id",
-            (exp, branch),
+            "SELECT * FROM records WHERE experiment_id=? AND branch_id=? AND episode_id=? "
+            "ORDER BY ledger_seq, record_id",
+            (exp, branch, ep),
         ).fetchall()
 
     def _dagmem_maps(
-        self, exp: str, branch: str
+        self, exp: str, branch: str, ep: str
     ) -> tuple[DagmemBackend | None, dict[str, dict[str, Any]], dict[str, dict[str, Any]],
                list[dict[str, Any]]]:
         backend = None
         try:
-            backend = self._backend(exp, branch)
+            backend = self._backend(exp, branch, ep)
         except ProtocolError:
             backend = None
         if backend is None:
@@ -879,8 +1043,8 @@ class DagmemProjector:
         exp, branch, ep = scope
         freshness = self.check_fresh(scope)
         independent = self.independent_state(scope)
-        rows = self._branch_rows(exp, branch)
-        backend, nodes_by_id, _, edges = self._dagmem_maps(exp, branch)
+        rows = self._branch_rows(exp, branch, ep)
+        backend, nodes_by_id, _, edges = self._dagmem_maps(exp, branch, ep)
         superseded_logical: dict[str, list[str]] = {}
         dagmem_to_logical: dict[str, str] = {}
         for row in rows:
@@ -894,21 +1058,74 @@ class DagmemProjector:
         for values in superseded_logical.values():
             values.sort()
 
+        # Native dagmem review recommendations mapped back to logical ids.
+        native_review_ids: list[str] = []
+        if backend is not None:
+            raw_review = backend.review(
+                session=self._query_session(exp, branch, ep)
+            )
+            native_review_ids = sorted(
+                {
+                    dagmem_to_logical.get(str(item.get("id")), str(item.get("id")))
+                    for item in raw_review.get("items", [])
+                }
+            )
+        native_effective: dict[str, Any] = {}
+        for node in nodes_by_id.values():
+            node_id = str(node["id"])
+            native_effective[dagmem_to_logical.get(node_id, node_id)] = node.get("effective")
+        native_effective = dict(sorted(native_effective.items()))
+        native_effective_nonvalid = sorted(
+            rid
+            for rid, status in native_effective.items()
+            if status in ("suspect", "stale", "possibly_affected", "disputed")
+        )
+        native_suggested = sorted(set(native_review_ids) | set(native_effective_nonvalid))
+        graph_edges: dict[str, list[dict[str, str]]] = {
+            "declared": [],
+            "observed": [],
+            "seen": [],
+            "supersedes": [],
+        }
+        for edge in edges:
+            rel = str(edge.get("rel", "unknown"))
+            entry: dict[str, Any] = {
+                "from": dagmem_to_logical.get(
+                    str(edge.get("from")), str(edge.get("from"))
+                ),
+                "to": dagmem_to_logical.get(
+                    str(edge.get("to")), str(edge.get("to"))
+                ),
+            }
+            for key, value in edge.items():
+                if key in ("from", "to", "rel"):
+                    continue
+                entry[str(key)] = value
+            graph_edges.setdefault(rel, []).append(entry)
+        for rel in list(graph_edges):
+            graph_edges[rel] = sorted(
+                graph_edges[rel], key=lambda item: canonical_json_str(item)
+            )
+        graph_edges = {rel: graph_edges[rel] for rel in sorted(graph_edges)}
+
         validity: dict[str, dict[str, Any]] = {}
         records_meta: dict[str, dict[str, Any]] = {}
         active_records: list[str] = []
         archived_records: list[str] = []
         dagmem_record_map: dict[str, str] = {}
+        visibility_table: dict[str, str] = {}
         for row in rows:
             rid = str(row["record_id"])
             dagmem_id = str(row["dagmem_record_id"])
             node = nodes_by_id.get(dagmem_id)
             effective = str(node.get("effective")) if node is not None else None
             vis_row = self._conn.execute(
-                "SELECT visibility FROM visibility WHERE experiment_id=? AND branch_id=? AND record_id=?",
-                (exp, branch, rid),
+                "SELECT visibility FROM visibility WHERE experiment_id=? AND branch_id=? "
+                "AND episode_id=? AND record_id=?",
+                (exp, branch, ep, rid),
             ).fetchone()
             visibility = str(vis_row["visibility"]) if vis_row is not None else "active"
+            visibility_table[rid] = visibility
             ind_rec = independent.records.get(rid, {})
             validity_state = {
                 "visibility": visibility,
@@ -942,6 +1159,12 @@ class DagmemProjector:
                 rid for rid, state in validity.items() if state["validity"] == "valid"
             ),
             "validity": validity,
+            "visibility_table": dict(sorted(visibility_table.items())),
+            "native_effective": native_effective,
+            "native_review_ids": native_review_ids,
+            "native_effective_nonvalid": native_effective_nonvalid,
+            "native_suggested": native_suggested,
+            "graph_edges": graph_edges,
             "recheck_set": recheck_set,
             "recheck_reasons": {
                 rid: independent.recheck_reasons[rid]
@@ -962,23 +1185,24 @@ class DagmemProjector:
             }
         return snapshot
 
-    def _archived_ids(self, exp: str, branch: str) -> set[str]:
+    def _archived_ids(self, exp: str, branch: str, ep: str) -> set[str]:
         rows = self._conn.execute(
-            "SELECT record_id FROM visibility WHERE experiment_id=? AND branch_id=? AND visibility='archived'",
-            (exp, branch),
+            "SELECT record_id FROM visibility WHERE experiment_id=? AND branch_id=? "
+            "AND episode_id=? AND visibility='archived'",
+            (exp, branch, ep),
         ).fetchall()
         return {str(row["record_id"]) for row in rows}
 
-    def _logical_to_dagmem(self, exp: str, branch: str) -> dict[str, str]:
+    def _logical_to_dagmem(self, exp: str, branch: str, ep: str) -> dict[str, str]:
         return {
             str(row["record_id"]): str(row["dagmem_record_id"])
-            for row in self._branch_rows(exp, branch)
+            for row in self._branch_rows(exp, branch, ep)
         }
 
-    def _dagmem_to_logical(self, exp: str, branch: str) -> dict[str, str]:
+    def _dagmem_to_logical(self, exp: str, branch: str, ep: str) -> dict[str, str]:
         return {
             str(row["dagmem_record_id"]): str(row["record_id"])
-            for row in self._branch_rows(exp, branch)
+            for row in self._branch_rows(exp, branch, ep)
         }
 
     def search(
@@ -991,18 +1215,18 @@ class DagmemProjector:
     ) -> dict[str, Any]:
         exp, branch, ep = scope
         self.check_fresh(scope)
-        rows = self._branch_rows(exp, branch)
+        rows = self._branch_rows(exp, branch, ep)
         if not rows:
             return {"results": [], "accesses": 0, "hidden_archived": 0}
-        backend = self._backend(exp, branch)
-        archived = self._archived_ids(exp, branch)
+        backend = self._backend(exp, branch, ep)
+        archived = self._archived_ids(exp, branch, ep)
         request_limit = limit if (include_archived or not archived) else limit + len(archived) + 5
         raw = backend.search(
-            session=self._query_session(exp, branch),
+            session=self._query_session(exp, branch, ep),
             query=query,
             limit=request_limit,
         )
-        d2l = self._dagmem_to_logical(exp, branch)
+        d2l = self._dagmem_to_logical(exp, branch, ep)
         results: list[dict[str, Any]] = []
         hidden = 0
         for item in raw.get("results", []):
@@ -1038,18 +1262,18 @@ class DagmemProjector:
     ) -> dict[str, Any]:
         exp, branch, ep = scope
         self.check_fresh(scope)
-        rows = self._branch_rows(exp, branch)
+        rows = self._branch_rows(exp, branch, ep)
         if not rows:
             return {"text": "", "included": [], "included_dagmem_ids": [], "accesses": 0}
-        backend = self._backend(exp, branch)
-        archived = self._archived_ids(exp, branch)
+        backend = self._backend(exp, branch, ep)
+        archived = self._archived_ids(exp, branch, ep)
         if include_archived or not archived:
             raw = backend.context(
-                session=self._query_session(exp, branch),
+                session=self._query_session(exp, branch, ep),
                 query=query,
                 budget_chars=budget_chars,
             )
-            d2l = self._dagmem_to_logical(exp, branch)
+            d2l = self._dagmem_to_logical(exp, branch, ep)
             included_ids = [str(x) for x in raw.get("included", [])]
             return {
                 "text": str(raw.get("text", "")),
@@ -1061,11 +1285,11 @@ class DagmemProjector:
         # real dagmem search for ranking, then assemble a bounded context while
         # hiding archived records from default retrieval.
         raw_search = backend.search(
-            session=self._query_session(exp, branch),
+            session=self._query_session(exp, branch, ep),
             query=query,
             limit=max(20, len(archived) + 10),
         )
-        d2l = self._dagmem_to_logical(exp, branch)
+        d2l = self._dagmem_to_logical(exp, branch, ep)
         export = backend.export()
         nodes_by_id = {str(node["id"]): node for node in export["nodes"]}
         chunks: list[str] = []
@@ -1108,23 +1332,23 @@ class DagmemProjector:
     ) -> dict[str, Any]:
         exp, branch, ep = scope
         self.check_fresh(scope)
-        l2d = self._logical_to_dagmem(exp, branch)
+        l2d = self._logical_to_dagmem(exp, branch, ep)
         if record_id not in l2d:
             raise ProtocolError(
                 ProtocolErrorCode.MEMORY_UNKNOWN_RECORD,
                 f"Unknown record {record_id!r}",
                 details={"record_id": record_id},
             )
-        backend = self._backend(exp, branch)
+        backend = self._backend(exp, branch, ep)
         raw = backend.trace(
-            session=self._query_session(exp, branch),
+            session=self._query_session(exp, branch, ep),
             record_id=l2d[record_id],
             direction=direction,
             deps=deps,
             depth=depth,
         )
-        d2l = self._dagmem_to_logical(exp, branch)
-        archived = self._archived_ids(exp, branch)
+        d2l = self._dagmem_to_logical(exp, branch, ep)
+        archived = self._archived_ids(exp, branch, ep)
         nodes = []
         for node in raw.get("nodes", []):
             did = str(node.get("id"))
@@ -1164,12 +1388,12 @@ class DagmemProjector:
         """Return native dagmem review output mapped to logical record ids (advisory)."""
         exp, branch, ep = scope
         self.check_fresh(scope)
-        rows = self._branch_rows(exp, branch)
+        rows = self._branch_rows(exp, branch, ep)
         if not rows:
             return {"items": [], "total": 0, "truncated": False, "advisory": True}
-        backend = self._backend(exp, branch)
-        raw = backend.review(session=self._query_session(exp, branch))
-        d2l = self._dagmem_to_logical(exp, branch)
+        backend = self._backend(exp, branch, ep)
+        raw = backend.review(session=self._query_session(exp, branch, ep))
+        d2l = self._dagmem_to_logical(exp, branch, ep)
         items = []
         for item in raw.get("items", []):
             direct = []
@@ -1205,12 +1429,12 @@ class DagmemProjector:
     def native_status_snapshot(self, scope: tuple[str, str, str]) -> dict[str, Any]:
         exp, branch, ep = scope
         self.check_fresh(scope)
-        rows = self._branch_rows(exp, branch)
+        rows = self._branch_rows(exp, branch, ep)
         if not rows:
             return {"effective": {}}
-        backend = self._backend(exp, branch)
+        backend = self._backend(exp, branch, ep)
         export = backend.export()
-        d2l = self._dagmem_to_logical(exp, branch)
+        d2l = self._dagmem_to_logical(exp, branch, ep)
         effective = {}
         for node in export["nodes"]:
             rid = d2l.get(str(node["id"]))
@@ -1218,12 +1442,18 @@ class DagmemProjector:
                 effective[rid] = node.get("effective")
         return {"effective": effective, "node_count": len(export["nodes"])}
 
-    def recheck_report(self, scope: tuple[str, str, str]) -> dict[str, Any]:
-        """Required independent recheck set plus native dagmem advisory suggestions."""
+    def native_recheck_suggestions(self, scope: tuple[str, str, str]) -> dict[str, Any]:
+        """Native dagmem-only recheck suggestions (no Python independent evaluator)."""
         exp, branch, ep = scope
         self.check_fresh(scope)
-        state = self.independent_state(scope)
-        required = sorted(state.recheck_set)
+        rows = self._branch_rows(exp, branch, ep)
+        if not rows:
+            return {
+                "native_review_ids": [],
+                "native_effective_nonvalid": [],
+                "native_suggested": [],
+                "advisory": True,
+            }
         review = self.native_review(scope)
         native_review_ids = sorted({item["record_id"] for item in review["items"]})
         native_effective = self.native_status_snapshot(scope)["effective"]
@@ -1232,7 +1462,24 @@ class DagmemProjector:
             for rid, status in native_effective.items()
             if status in ("suspect", "stale", "possibly_affected", "disputed")
         )
-        native_suggested = sorted(set(native_review_ids) | set(native_nonvalid))
+        return {
+            "native_review": review,
+            "native_review_ids": native_review_ids,
+            "native_effective_nonvalid": native_nonvalid,
+            "native_suggested": sorted(set(native_review_ids) | set(native_nonvalid)),
+            "advisory": True,
+        }
+
+    def recheck_report(self, scope: tuple[str, str, str]) -> dict[str, Any]:
+        """Required independent recheck set plus native dagmem advisory suggestions."""
+        exp, branch, ep = scope
+        self.check_fresh(scope)
+        state = self.independent_state(scope)
+        required = sorted(state.recheck_set)
+        native = self.native_recheck_suggestions(scope)
+        native_review_ids = native["native_review_ids"]
+        native_nonvalid = native["native_effective_nonvalid"]
+        native_suggested = native["native_suggested"]
         required_set = set(required)
         suggested_set = set(native_suggested)
         return {
@@ -1240,7 +1487,7 @@ class DagmemProjector:
             "required_reasons": {
                 rid: state.recheck_reasons[rid] for rid in required
             },
-            "native_review": review,
+            "native_review": native["native_review"],
             "native_review_ids": native_review_ids,
             "native_effective_nonvalid": native_nonvalid,
             "native_suggested": native_suggested,
@@ -1253,34 +1500,99 @@ class DagmemProjector:
     # Store maintenance helpers
     # ------------------------------------------------------------------
 
-    def store_path(self, experiment_id: str, branch_id: str) -> Path | None:
-        row = self._conn.execute(
-            "SELECT store_dir FROM branch_stores WHERE experiment_id=? AND branch_id=?",
+    def _resolve_episode(
+        self, experiment_id: str, branch_id: str, episode_id: str | None
+    ) -> str:
+        if episode_id is not None:
+            return episode_id
+        rows = self._conn.execute(
+            "SELECT episode_id FROM branch_stores WHERE experiment_id=? AND branch_id=?",
             (experiment_id, branch_id),
+        ).fetchall()
+        if len(rows) == 1:
+            return str(rows[0]["episode_id"])
+        if not rows:
+            raise ProtocolError(
+                ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+                f"No dagmem store projected for branch "
+                f"{experiment_id!r}/{branch_id!r}",
+            )
+        raise ProtocolError(
+            ProtocolErrorCode.PROJECTION_STATE_CORRUPT,
+            f"Multiple episodes exist for branch {experiment_id!r}/{branch_id!r}; "
+            "specify episode_id",
+        )
+
+    def store_path(
+        self, experiment_id: str, branch_id: str, episode_id: str | None = None
+    ) -> Path | None:
+        if episode_id is None:
+            rows = self._conn.execute(
+                "SELECT store_dir FROM branch_stores WHERE experiment_id=? AND branch_id=?",
+                (experiment_id, branch_id),
+            ).fetchall()
+            if len(rows) == 1:
+                return Path(rows[0]["store_dir"])
+            return None
+        row = self._conn.execute(
+            "SELECT store_dir FROM branch_stores "
+            "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
+            (experiment_id, branch_id, episode_id),
         ).fetchone()
         return Path(row["store_dir"]) if row is not None else None
 
-    def verify_store(self, experiment_id: str, branch_id: str) -> dict[str, Any]:
-        backend = self._backend(experiment_id, branch_id)
+    def verify_store(
+        self, experiment_id: str, branch_id: str, episode_id: str | None = None
+    ) -> dict[str, Any]:
+        ep = self._resolve_episode(experiment_id, branch_id, episode_id)
+        backend = self._backend(experiment_id, branch_id, ep)
         return backend.verify()
 
-    def reindex_store(self, experiment_id: str, branch_id: str) -> dict[str, Any]:
-        backend = self._backend(experiment_id, branch_id)
+    def reindex_store(
+        self, experiment_id: str, branch_id: str, episode_id: str | None = None
+    ) -> dict[str, Any]:
+        ep = self._resolve_episode(experiment_id, branch_id, episode_id)
+        backend = self._backend(experiment_id, branch_id, ep)
         return backend.reindex()
 
-    def event_mapping_rows(self, experiment_id: str, branch_id: str) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT * FROM event_mappings WHERE experiment_id=? AND branch_id=? ORDER BY ledger_seq",
-            (experiment_id, branch_id),
-        ).fetchall()
+    def event_mapping_rows(
+        self,
+        experiment_id: str,
+        branch_id: str,
+        episode_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if episode_id is None:
+            rows = self._conn.execute(
+                "SELECT * FROM event_mappings WHERE experiment_id=? AND branch_id=? "
+                "ORDER BY ledger_seq",
+                (experiment_id, branch_id),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM event_mappings WHERE experiment_id=? AND branch_id=? "
+                "AND episode_id=? ORDER BY ledger_seq",
+                (experiment_id, branch_id, episode_id),
+            ).fetchall()
         return [dict(row) for row in rows]
 
-    def visibility_rows(self, experiment_id: str, branch_id: str) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT record_id, visibility, updated_seq FROM visibility "
-            "WHERE experiment_id=? AND branch_id=? ORDER BY record_id",
-            (experiment_id, branch_id),
-        ).fetchall()
+    def visibility_rows(
+        self,
+        experiment_id: str,
+        branch_id: str,
+        episode_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if episode_id is None:
+            rows = self._conn.execute(
+                "SELECT record_id, visibility, updated_seq FROM visibility "
+                "WHERE experiment_id=? AND branch_id=? ORDER BY record_id",
+                (experiment_id, branch_id),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT record_id, visibility, updated_seq FROM visibility "
+                "WHERE experiment_id=? AND branch_id=? AND episode_id=? ORDER BY record_id",
+                (experiment_id, branch_id, episode_id),
+            ).fetchall()
         return [dict(row) for row in rows]
 
 

@@ -27,12 +27,15 @@ from p41_support import (
     run_bad_edge_and_missing_edge_case,
     run_branch_isolation_and_lag_suite,
     run_crash_replay_suite,
+    run_multi_episode_isolation_case,
     run_rebuild_100_events_case,
     run_shared_template_case,
+    run_status_crash_replay_case,
 )
 
 from recheck.memory import (
     generate_scenarios,
+    render_category_markdown_table,
     render_markdown_table,
     resolve_dagmem_bin,
     run_ablation,
@@ -316,6 +319,53 @@ def run_baseline_root(baseline_root: Path, sanitizer: Sanitizer, log_lines: list
     }
 
 
+def _leak_scan(out_dir: Path, sanitizer: Sanitizer) -> dict[str, Any]:
+    """Scan every evidence file for home/tmp/user/host/IP/secret leaks."""
+    patterns: list[tuple[str, re.Pattern[str]]] = [
+        ("home_path", re.compile(r"/(?:home|Users)/[^\s\"'`,;:)]+")),
+        ("tmp_path", re.compile(r"/tmp/[^\s\"'`,;:)]+")),
+        ("ipv4", re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")),
+        ("env_file", re.compile(r"(?:^|[/\s\"'])\.env\b")),
+        (
+            "private_key",
+            re.compile(r"BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY"),
+        ),
+    ]
+    if sanitizer.username and len(sanitizer.username) >= 3:
+        patterns.append(
+            ("username", re.compile(re.escape(sanitizer.username)))
+        )
+    if sanitizer.hostname and len(sanitizer.hostname) >= 3:
+        patterns.append(
+            ("hostname", re.compile(re.escape(sanitizer.hostname)))
+        )
+    files: list[str] = []
+    leaks: list[dict[str, str]] = []
+    for path in sorted(out_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.name in ("SHA256SUMS", "leak_scan.json"):
+            continue
+        rel = str(path.relative_to(out_dir))
+        files.append(rel)
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for name, pattern in patterns:
+            if pattern.search(text):
+                leaks.append({"file": rel, "pattern": name})
+    return {
+        "schema_version": "recheck.p41.leak_scan.v1",
+        "files_scanned": files,
+        "file_count": len(files),
+        "patterns_checked": [name for name, _ in patterns],
+        "leaks": leaks,
+        "leak_count": len(leaks),
+        "passed": len(leaks) == 0,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out-dir", type=Path, required=True)
@@ -384,14 +434,18 @@ def main(argv: list[str] | None = None) -> int:
         e3 = run_bad_edge_and_missing_edge_case(binary, work_dir)
         e4 = run_branch_isolation_and_lag_suite(binary, work_dir)
         e5 = run_crash_replay_suite(binary, work_dir)
+        e6 = run_multi_episode_isolation_case(binary, work_dir)
+        e7 = run_status_crash_replay_case(binary, work_dir)
         edge_cases = {
-            "schema_version": "recheck.p41.edge_cases.v1",
+            "schema_version": "recheck.p41.edge_cases.v2",
             "shared_template_misjudgment": e1,
             "archive_then_revoke": e2,
             "bad_declared_edge_and_missing_edge": e3,
             "branch_isolation_and_projection_lag": e4,
             "outbox_crash_replay": e5,
-            "all_passed": all(item["passed"] for item in (e1, e2, e3, e4, e5)),
+            "multi_episode_isolation": e6,
+            "status_set_crash_replay": e7,
+            "all_passed": all(item["passed"] for item in (e1, e2, e3, e4, e5, e6, e7)),
         }
         _write_json(out_dir / "edge_cases.json", edge_cases, sanitizer)
         runner_log.append(f"edge cases all_passed={edge_cases['all_passed']}")
@@ -510,6 +564,8 @@ def main(argv: list[str] | None = None) -> int:
                 "bad_edge_missing_edge": e3["passed"],
                 "branch_isolation_and_lag": e4["passed"],
                 "outbox_crash_replay": e5["passed"],
+                "multi_episode_isolation": e6["passed"],
+                "status_set_crash_replay": e7["passed"],
             },
             "rebuild_100_events": {
                 "passed": rebuild["passed"],
@@ -523,6 +579,7 @@ def main(argv: list[str] | None = None) -> int:
                 "seed": ablation["seed"],
                 "token_rule": ablation["token_rule"],
                 "arms": ablation["arms"],
+                "by_category": ablation["by_category"],
                 "total_elapsed_ms": ablation["total_elapsed_ms"],
             },
             "verification_a": verification_a,
@@ -562,16 +619,22 @@ def main(argv: list[str] | None = None) -> int:
             f"| 错误声明边与漏边注入 | 原生输出仅作待验证建议；声明边不得缩小独立检查范围；漏边保守扩展并计入漏报 | 通过：`{e3['passed']}`；`{json.dumps(e3['checks'], ensure_ascii=False)}` |",
             f"| 分支隔离与投影落后阻断 | 每 `(experiment, branch)` 独立 store；`projected_seq < ledger_seq` 时抛 `RECHECK_E_PROJECTION_LAG` | 通过：`{e4['passed']}`；独立 store=`{e4['isolation']['separate_store_dirs']}`、主分支复查 `{e4['isolation']['main_recheck']}`、分支 B 复查 `{e4['isolation']['dev_recheck']}`、落后错误码 `{e4['lag_guard']['error_code']}`、追赶后水位一致 `{e4['lag_guard']['caught_up']}` |",
             f"| 发件箱驱动与崩溃重放 | dagmem 写成功但本地状态/水位未提交时 `os._exit(137)`，重放无重复映射、水位追平、与无崩溃一致 | 通过：`{e5['passed']}`；三轮（`{', '.join(r['label'] for r in e5['rounds'])}`）均 `crashed=137`、`reconciled`/无重复/结果一致 |",
-            f"| >=100 条事件完整重建一致性 | 删除 store/index/投影状态后从 P1.1 事件零重建，有效/归档/有效性/复查集合 100% 一致；`verify` 与删 `index/` 后 `reindex` 一致 | 通过：`{rebuild['passed']}`；事件数 `{rebuild['event_count']}`（`{rebuild['branch_event_counts']}`），`verify_ok=True`，`reindex_identical=True` |",
+            f"| 同一 `(experiment, branch)` 多 episode 隔离 | 完整三元组隔离 store/状态表；未投影 `episode` 的 `projected_seq == 0` 并抛 `RECHECK_E_PROJECTION_LAG`；同名 `record_id` 撤销/复查互不污染 | 通过：`{e6['passed']}`；`ep2_seq={e6['ep2_projected_seq_before']}`、`lag={e6['lag_error']}`、`{json.dumps(e6['checks'], ensure_ascii=False)}` |",
+            f"| `status set` 孤儿提交崩溃重放对账 | `record_revoked` 在 `after_dagmem_apply` 真实 `os._exit(137)`，重放校验孤儿状态事件目标/状态匹配并成功对账 | 通过：`{e7['passed']}`；`{json.dumps(e7['checks'], ensure_ascii=False)}` |",
+            f"| >=100 条事件完整重建一致性 | 删除 store/index/投影状态后从 P1.1 事件零重建，有效/归档/有效性/独立可见性表/原生 `dagmem review` 集合/原生 `dagmem export` 图边集合/`effective` 100% 一致；`verify` 与删 `index/` 后 `reindex` 一致 | 通过：`{rebuild['passed']}`；事件数 `{rebuild['event_count']}`（`{rebuild['branch_event_counts']}`），`native_review_equal={rebuild['checks']['rebuild_native_review_equal']}`、`graph_edges_equal={rebuild['checks']['rebuild_graph_edges_equal']}`、`native_effective_equal={rebuild['checks']['rebuild_native_effective_equal']}`、`visibility_table_equal={rebuild['checks']['rebuild_visibility_table_equal']}` |",
             "",
             "### 重建比对摘要",
             "",
-            "| 分支 | 活跃记录 | 归档记录 | 有效性条目 | 待复查集合 | 重建前摘要 | 重建后摘要 | 100% 一致 |",
-            "|---|---|---|---|---|---|---|---|",
+            "| 分支 | 活跃记录 | 归档记录 | 有效性条目 | 待复查集合 | 原生 review 数 | 原生 suggested 数 | 图边数 (`declared/observed/seen/supersedes`) | 重建前摘要 | 重建后摘要 | 100% 一致 |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for branch, comp in rebuild["comparisons"].items():
+            edge_counts = "/".join(
+                str(comp["graph_edge_counts"].get(rel, 0))
+                for rel in ("declared", "observed", "seen", "supersedes")
+            )
             report.append(
-                f"| `{branch}` | {comp['active_count']} | {comp['archived_count']} | {comp['validity_count']} | {comp['recheck_count']} | `{comp['before_digest'][:23]}…` | `{comp['after_digest'][:23]}…` | `{comp['snapshot_digest_equal']}` |"
+                f"| `{branch}` | {comp['active_count']} | {comp['archived_count']} | {comp['validity_count']} | {comp['recheck_count']} | {comp['native_review_count']} | {comp['native_suggested_count']} | {edge_counts} | `{comp['before_digest'][:23]}…` | `{comp['after_digest'][:23]}…` | `{comp['snapshot_digest_equal']}` |"
             )
         report += [
             "",
@@ -580,16 +643,22 @@ def main(argv: list[str] | None = None) -> int:
             f"- 固定种子 `{ablation['seed']}`，共 `{ablation['scenario_count']}` 个情景，覆盖 6 类多跳/修订/撤销确认再撤销/归档后撤销/共享模板干扰/漏边作用域扩展；三臂读取同一 P1.1 事件源与同一可见记录集合，使用相同查询与上下文预算（`limit={scenarios[0].limit}`, `budget_chars={scenarios[0].budget_chars}`，每情景 2 条查询）。",
             "- 盲测真值由与投影器、三臂完全解耦的独立参考算法 `tests/memory_reference.py` 生成。",
             f"- 成本计量：`{ablation['token_rule']}`",
-            "- `dagmem` 臂的复查输出采用独立验证/作用域评估器计算必需复查集合，原生 dagmem `review`/`export` 输出作为待验证建议单独记录（`advisory`、`native_missed`、`native_extra_unvalidated`）。",
+            "- `dagmem` 臂的 `proposed` 严格等于真实 `dagmem` 原生 `review` 与 `export` 中非有效/待复查项的并集（`proposed == advisory == native_suggested`），不使用 Python 独立评估器生成主对比结果；独立验证/作用域保守扩展层仅用于 `recheck_report` 与专项鲁棒性测试（`edge_cases.json`），不在三臂主对比中冒充 `dagmem` 记忆臂。",
+            "",
+            "### 总体三臂指标",
             "",
             markdown_table,
+            "",
+            "### 按情景类别细分指标",
+            "",
+            render_category_markdown_table(ablation),
             "",
             "### 说明与限制",
             "",
             "- `no-memory` 无持久记忆，零访问零上下文，漏报率恒为 1.0（如实呈现）。",
             "- `flat-log` 为追加式平面日志，线性扫描、单跳直接撤销检测，无语义图/传递传播/版本取代/作用域保守扩展；上下文注入原始日志行，访问量低但漏报与误改明显。",
-            "- `dagmem` 真实调用 Rust 二进制，访问次数与耗时高于平面日志（如实报告），漏报率 0、复查精确率/召回率 1.0、误改率 0；token 成本在相同上下文预算约束下与平面日志接近（均受 `budget_chars` 截断）。",
-            "- 原生 dagmem 在修订传递传播、漏边场景会漏报，在错误声明边场景会产生额外可疑建议；本实现将其作为待验证建议，并由独立作用域规则保证声明边不能缩小必需复查范围（详见 `edge_cases.json`）。",
+            "- `dagmem` 真实调用 Rust 二进制，访问次数与耗时高于平面日志（如实报告）；其总体漏报率与精确率/召回率均为实测值（非满分），在多跳、归档后撤销、撤销确认再撤销类别相对 `flat-log` 具显著优势。",
+            "- 原生 dagmem 在修订传递取代、漏边场景存在真实漏报，在错误声明边/共享模板干扰场景存在额外可疑建议（误报+漏报同时出现）；上述真实缺陷已如实计入三臂指标与分类型指标，并由独立作用域规则在 `edge_cases.json` 中单独证明声明边不能缩小必需复查范围、漏边可保守扩展。",
             "",
             "## 4. 依赖与环境",
             "",
@@ -631,7 +700,7 @@ def main(argv: list[str] | None = None) -> int:
             "git clone --no-local recheck <TMP>/recheck-p41-c/recheck",
             "git -C <TMP>/recheck-p41-c/recheck checkout " + candidate_sha,
             "uv sync --frozen --offline --python 3.12",
-            ".venv/bin/python tests/p41_evidence_runner.py --out-dir <evidence/P4.1/01> --work-dir <TMP>/p41-evidence-work",
+            ".venv/bin/python tests/p41_evidence_runner.py --out-dir <evidence/P4.1/02> --work-dir <TMP>/p41-evidence-work",
             "```",
             "",
             f"- 本证据包由上述真实 `RECHECK_DAGMEM_BIN` 运行生成；原始日志 `evidence_runner.log`；机器可读结果 `results.json`、`contract_results.json`、`edge_cases.json`、`rebuild_100_events.json`、`ablation_results.json`、`ablation_summary.csv`。",
@@ -649,7 +718,7 @@ def main(argv: list[str] | None = None) -> int:
             "| 发件箱与崩溃重放 | 真实 `os._exit(137)` 后重放无重复映射、水位追平、结果一致 | 通过：三轮崩溃点（dagmem 成功后/本地状态后/写入前）全部通过 |",
             "| 三大专项鲁棒性 | 共享模板误判、归档后撤销、错误声明边与漏边 | 通过：`edge_cases.json` 各项 `passed=true` |",
             "| >=100 条事件重建一致性 | 删除 store/index/投影状态后零重建，逐项 100% 一致 + verify/reindex | 通过：事件数 " + str(rebuild["event_count"]) + "，所有分支摘要/有效/归档/有效性/复查集合完全一致；verify 与 reindex 通过 |",
-            "| 三组受控记忆消融 | 同源同可见集合同预算；独立盲测真值；访问量/token/漏报/精确率/召回率/误改率/耗时 | 通过：见 §3 实测数字（`ablation_results.json`、`ablation_summary.csv`） |",
+            "| 三组受控记忆消融 | 同源同可见集合同预算；独立盲测真值；`dagmem` 臂仅用原生 `review`/`export`；访问量/token/漏报/精确率/召回率/误改率/耗时与分类型指标 | 通过：见 §3 总体与分类别实测数字（`ablation_results.json`、`ablation_summary.csv`） |",
             "| 双环境测试隔离 | 核心离线全绿 0 failed/0 skipped；完整含 Verifiers/dagmem 全绿 | 通过：验证 A / 验证 B 实测计数见 §5 |",
             "| 边界与依赖 | 不改相邻仓/基线/历史证据/锁文件，零新依赖，脱敏 | 通过：见头部说明与 `dependencies_and_locks.json` |",
             "",
@@ -657,12 +726,12 @@ def main(argv: list[str] | None = None) -> int:
             "",
             "- `dagmem` 臂延迟显著高于 `flat-log`（真实子进程调用成本），访问次数也更高；这是真实工具成本，未作隐藏或调整。",
             "- 消融在相同上下文预算下两臂注入 token 成本接近；差异主要体现在漏报率、复查精确率/召回率、误改率、访问量与延迟。",
-            "- 原生 dagmem 仅标记直接 supersede 为 `stale` 且不向下游传递，且 `review` 仅列 `suspect`；本实现以独立验证/作用域评估器计算必需复查集合，并把原生输出作为待验证建议保留于结果详情中。",
+            "- 真实原生 dagmem 在传递取代（revision）与漏边（scope_gap_missing_edge）上漏报，在错误声明边（distractor_shared_template）上同时出现误报与漏报；三臂对照如实使用原生输出，独立验证/作用域保守扩展仅用于专项鲁棒性与 `recheck_report`。",
             "- 本任务未覆盖 P4.2 SURE 软件任务与 P5 真实模型实验。",
             "",
             "## 8. 附件清单",
             "",
-            "- `report.md`、`results.json`、`dagmem_binary_manifest.json`、`contract_results.json`、`edge_cases.json`、`rebuild_100_events.json`、`ablation_results.json`、`ablation_summary.csv`、`verification_a.log`、`verification_b.log`、`evidence_runner.log`、`baseline_root.log`、`dependencies_and_locks.json`、`SHA256SUMS`",
+            "- `report.md`、`results.json`、`dagmem_binary_manifest.json`、`contract_results.json`、`edge_cases.json`、`rebuild_100_events.json`、`ablation_results.json`、`ablation_summary.csv`、`leak_scan.json`、`verification_a.log`、`verification_b.log`、`evidence_runner.log`、`baseline_root.log`、`dependencies_and_locks.json`、`SHA256SUMS`",
             "",
         ]
         runner_log.append("report written")
@@ -670,7 +739,9 @@ def main(argv: list[str] | None = None) -> int:
         (out_dir / "report.md").write_text(sanitizer.text("\n".join(report)), encoding="utf-8")
         (out_dir / "evidence_runner.log").write_text(sanitizer.text("\n".join(runner_log) + "\n"), encoding="utf-8")
 
-        # 10) SHA256SUMS last
+        # 10) Whole-directory desensitization leak scan, then SHA256SUMS last
+        leak_scan = _leak_scan(out_dir, sanitizer)
+        _write_json(out_dir / "leak_scan.json", leak_scan, sanitizer)
         names = sorted(
             path.name for path in out_dir.iterdir()
             if path.is_file() and path.name != "SHA256SUMS"
@@ -687,6 +758,8 @@ def main(argv: list[str] | None = None) -> int:
             "verification_a_passed": verification_a.get("passed"),
             "verification_b_passed": verification_b.get("passed"),
             "baseline_root_passed": baseline_result.get("passed"),
+            "leak_scan_passed": leak_scan["passed"],
+            "leak_count": leak_scan["leak_count"],
             "ablation_arms": {
                 name: {
                     "missed_recheck_rate": arm["missed_recheck_rate"],
@@ -707,6 +780,7 @@ def main(argv: list[str] | None = None) -> int:
             and (verification_a.get("passed") is not False)
             and (verification_b.get("passed") is not False)
             and (baseline_result.get("passed") is not False)
+            and leak_scan["passed"]
         ) else 1
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)

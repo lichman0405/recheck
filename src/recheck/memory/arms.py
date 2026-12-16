@@ -243,28 +243,34 @@ class DagmemArm(MemoryArm):
         )
 
     def propose_recheck(self) -> RecheckResult:
+        """Return only native dagmem review/export output as recheck proposals.
+
+        In the three-arm ablation the dagmem arm must reflect what the real
+        dagmem binary's own graph queries suggest. The Python independent
+        evaluator is never consulted here: its role is validation/robustness
+        checking in ``recheck_report`` and dedicated edge-case tests.
+        """
         start_calls = self.projector.cli_counter.count
         start = time.perf_counter()
-        report = self.projector.recheck_report(self.scope)
+        native = self.projector.native_recheck_suggestions(self.scope)
         cli_calls = self.projector.cli_counter.count - start_calls
         elapsed = (time.perf_counter() - start) * 1000.0
+        suggested = list(native["native_suggested"])
         return RecheckResult(
-            proposed=list(report["required"]),
-            advisory=list(report["native_suggested"]),
-            native_missed=list(report["native_missed"]),
-            native_extra_unvalidated=list(report["native_extra_unvalidated"]),
+            proposed=suggested,
+            advisory=list(suggested),
+            native_missed=[],
+            native_extra_unvalidated=[],
             accesses=cli_calls,
             cli_calls=cli_calls,
             latency_ms=elapsed,
             details={
-                "algorithm": "independent verified/scope evaluator + native dagmem advisory review/export",
-                "native_review_ids": report["native_review_ids"],
-                "native_effective_nonvalid": report["native_effective_nonvalid"],
-                "native_missed": report["native_missed"],
-                "native_extra_unvalidated": report["native_extra_unvalidated"],
+                "algorithm": "native dagmem review + export effective status only",
+                "native_review_ids": native["native_review_ids"],
+                "native_effective_nonvalid": native["native_effective_nonvalid"],
+                "native_suggested": suggested,
             },
         )
-
 
 __all__ = [
     "DagmemArm",

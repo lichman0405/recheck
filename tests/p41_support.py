@@ -598,11 +598,31 @@ def _crash_round(
     )
     replay_report = replay.project_pending()
     snapshot_after_replay = replay.collection_snapshot(scope)
-    mappings = replay.event_mapping_rows(*scope[:2])
-    store = replay.store_path(*scope[:2])
+    mappings = replay.event_mapping_rows(scope[0], scope[1], scope[2])
+    store = replay.store_path(scope[0], scope[1], scope[2])
     assert store is not None
     export_nodes = DagmemClient(binary, store).export()["nodes"]
     created_records = {e.record_id for e in events if e.kind in ("record_added", "record_superseded")}
+    created_dagmem = {
+        row["logical_record_id"]: row["dagmem_id"]
+        for row in mappings
+        if row["memory_kind"] in ("record_added", "record_superseded")
+    }
+    status_mappings = [
+        {
+            "event_id": row["event_id"],
+            "logical_record_id": row["logical_record_id"],
+            "memory_kind": row["memory_kind"],
+            "dagmem_id": row["dagmem_id"],
+            "dagmem_target_id": row["dagmem_target_id"],
+            "target_matches_record": (
+                row["dagmem_target_id"]
+                == created_dagmem.get(row["logical_record_id"])
+            ),
+        }
+        for row in mappings
+        if row["memory_kind"] in ("record_revoked", "record_confirmed")
+    ]
     replay.close()
 
     clean = DagmemProjector(
@@ -627,6 +647,9 @@ def _crash_round(
         "lag_error_after_crash": lag_error,
         "replay_report": replay_report,
         "reconciled": bool(replay_report["reconciled_events"]),
+        "reconciled_events": list(replay_report["reconciled_events"]),
+        "event_ids": ids,
+        "status_mappings": status_mappings,
         "memory_event_count": len(events),
         "mapping_count": len(mappings),
         "unique_mappings": len({row["event_id"] for row in mappings}),
@@ -699,6 +722,54 @@ def run_crash_replay_suite(binary: Path, work_dir: Path) -> dict[str, Any]:
         "name": "outbox_crash_replay",
         "passed": passed,
         "rounds": rounds,
+    }
+
+
+def run_status_crash_replay_case(binary: Path, work_dir: Path) -> dict[str, Any]:
+    """Crash after a real dagmem ``status set`` for record_revoked and replay."""
+    case_dir = work_dir / "status_crash_replay"
+    case_dir.mkdir(parents=True, exist_ok=True)
+    events = [
+        _ev(1, "st-1", "record_added", record_id="U", record_type="evidence",
+            text="status crash upstream alpha", scope=SCOPE_A),
+        _ev(2, "st-2", "record_added", record_id="D", record_type="claim",
+            text="status crash downstream alpha", scope=SCOPE_A, verified_inputs=("U",)),
+        _ev(3, "st-3", "record_revoked", record_id="U", reason="status crash revoke"),
+    ]
+    round_result = _crash_round(
+        binary,
+        case_dir,
+        label="status_revoke_after_dagmem_apply",
+        crash_point="after_dagmem_apply",
+        crash_event_index=2,
+        events=events,
+    )
+    revoke_event_id = round_result["event_ids"][2]
+    status_rows = round_result["status_mappings"]
+    checks = {
+        "crashed_exit_137": round_result["crashed_as_expected"] is True,
+        "lag_after_crash": (
+            round_result["lag_error_after_crash"]
+            == ProtocolErrorCode.PROJECTION_LAG.value
+        ),
+        "reconciled_revoke_event": revoke_event_id in round_result["reconciled_events"],
+        "no_duplicate_mappings": round_result["no_duplicate_active_mappings"] is True,
+        "identical_to_clean": round_result["identical_to_clean"] is True,
+        "validity_equal": round_result["validity_equal"] is True,
+        "recheck_set_equal": round_result["recheck_set_equal"] is True,
+        "watermark_caught_up": round_result["watermark_caught_up"] is True,
+        "status_mapping_recorded": (
+            len(status_rows) == 1
+            and status_rows[0]["event_id"] == revoke_event_id
+            and status_rows[0]["memory_kind"] == "record_revoked"
+            and status_rows[0]["target_matches_record"] is True
+        ),
+    }
+    return {
+        "name": "status_set_crash_replay",
+        "passed": all(checks.values()),
+        "checks": checks,
+        "crash_round": round_result,
     }
 
 
@@ -852,6 +923,25 @@ def run_rebuild_100_events_case(binary: Path, work_dir: Path) -> dict[str, Any]:
             "archived_records_equal": before[branch]["archived_records"] == snapshot["archived_records"],
             "valid_records_equal": before[branch]["valid_records"] == snapshot["valid_records"],
             "validity_equal": before[branch]["validity"] == snapshot["validity"],
+            "visibility_table_equal": (
+                before[branch]["visibility_table"] == snapshot["visibility_table"]
+            ),
+            "native_effective_equal": (
+                before[branch]["native_effective"] == snapshot["native_effective"]
+            ),
+            "native_review_ids_equal": (
+                before[branch]["native_review_ids"] == snapshot["native_review_ids"]
+            ),
+            "native_effective_nonvalid_equal": (
+                before[branch]["native_effective_nonvalid"]
+                == snapshot["native_effective_nonvalid"]
+            ),
+            "native_suggested_equal": (
+                before[branch]["native_suggested"] == snapshot["native_suggested"]
+            ),
+            "graph_edges_equal": (
+                before[branch]["graph_edges"] == snapshot["graph_edges"]
+            ),
             "recheck_set_equal": before[branch]["recheck_set"] == snapshot["recheck_set"],
             "recheck_reasons_equal": before[branch]["recheck_reasons"] == snapshot["recheck_reasons"],
             "records_metadata_equal": before[branch]["records"] == snapshot["records"],
@@ -862,6 +952,11 @@ def run_rebuild_100_events_case(binary: Path, work_dir: Path) -> dict[str, Any]:
             "archived_count": len(snapshot["archived_records"]),
             "validity_count": len(snapshot["validity"]),
             "recheck_count": len(snapshot["recheck_set"]),
+            "native_review_count": len(snapshot["native_review_ids"]),
+            "native_suggested_count": len(snapshot["native_suggested"]),
+            "graph_edge_counts": {
+                rel: len(items) for rel, items in snapshot["graph_edges"].items()
+            },
         }
     rebound.close()
     ledger.close()
@@ -878,11 +973,32 @@ def run_rebuild_100_events_case(binary: Path, work_dir: Path) -> dict[str, Any]:
             and item["review_identical_after_reindex"]
             for item in reindex_checks.values()
         ),
+        "rebuild_native_review_equal": all(
+            comp["native_review_ids_equal"]
+            and comp["native_effective_nonvalid_equal"]
+            and comp["native_suggested_equal"]
+            for comp in comparisons.values()
+        ),
+        "rebuild_graph_edges_equal": all(
+            comp["graph_edges_equal"] for comp in comparisons.values()
+        ),
+        "rebuild_native_effective_equal": all(
+            comp["native_effective_equal"] for comp in comparisons.values()
+        ),
+        "rebuild_visibility_table_equal": all(
+            comp["visibility_table_equal"] for comp in comparisons.values()
+        ),
         "rebuild_equal_100_percent": all(
             comp["active_records_equal"]
             and comp["archived_records_equal"]
             and comp["valid_records_equal"]
             and comp["validity_equal"]
+            and comp["visibility_table_equal"]
+            and comp["native_effective_equal"]
+            and comp["native_review_ids_equal"]
+            and comp["native_effective_nonvalid_equal"]
+            and comp["native_suggested_equal"]
+            and comp["graph_edges_equal"]
             and comp["recheck_set_equal"]
             and comp["recheck_reasons_equal"]
             and comp["records_metadata_equal"]
@@ -907,6 +1023,144 @@ def run_rebuild_100_events_case(binary: Path, work_dir: Path) -> dict[str, Any]:
     }
 
 
+def run_multi_episode_isolation_case(binary: Path, work_dir: Path) -> dict[str, Any]:
+    """Same (experiment, branch) with two independent episodes writing record_id E1."""
+    case_dir = work_dir / "multi_episode"
+    case_dir.mkdir(parents=True, exist_ok=True)
+    ledger_root = case_dir / "ledger"
+    ledger = Ledger(ledger_root)
+    ep1_scope = ("exp-multi", "main", "ep-1")
+    ep2_scope = ("exp-multi", "main", "ep-2")
+
+    def annotate(scope: tuple[str, str, str], label: str) -> Any:
+        lease = ledger.acquire_lease(*scope, f"p41-multi-{label}", ttl_seconds=7200.0)
+        token = lease.to_token()
+        ledger.initialize_budget(
+            token,
+            amount=0,
+            idempotency_key=f"p41-multi-budget-{label}",
+            expected_version=0,
+        )
+        return token
+
+    token1 = annotate(ep1_scope, "ep1")
+    ep1_events = [
+        _ev(1, "multi-e1-1", "record_added", record_id="E1", record_type="evidence",
+            text="episode one alpha evidence", scope=SCOPE_A),
+        _ev(2, "multi-e1-2", "record_added", record_id="D", record_type="claim",
+            text="episode one alpha downstream", scope=SCOPE_A, verified_inputs=("E1",)),
+    ]
+    write_events(ledger, token1, ep1_events, "multi-ep1")
+
+    projector = DagmemProjector(
+        ledger, case_dir / "projector", binary=binary,
+        projector_name="p41-multi-episode-projector",
+    )
+    projector.project_pending()
+    ep1_initial = projector.collection_snapshot(ep1_scope)
+
+    # Only now create ep-2 in the same (experiment, branch). It is entirely
+    # unprojected, so its projected_seq must be 0 and reads must fail with
+    # RECHECK_E_PROJECTION_LAG rather than borrowing ep-1's watermark.
+    token2 = annotate(ep2_scope, "ep2")
+    ep2_events = [
+        _ev(1, "multi-e2-1", "record_added", record_id="E1", record_type="evidence",
+            text="episode two beta evidence", scope=SCOPE_B),
+        _ev(2, "multi-e2-2", "record_added", record_id="D", record_type="claim",
+            text="episode two beta downstream", scope=SCOPE_B, verified_inputs=("E1",)),
+    ]
+    write_events(ledger, token2, ep2_events, "multi-ep2")
+    ep2_projected_before = projector.projected_seq(ep2_scope)
+    ep1_projected_before = projector.projected_seq(ep1_scope)
+    lag_error = None
+    try:
+        projector.collection_snapshot(ep2_scope)
+    except ProtocolError as exc:
+        lag_error = exc.code.value
+
+    second_report = projector.project_pending()
+    ep2_initial = projector.collection_snapshot(ep2_scope)
+    store1 = projector.store_path(*ep1_scope)
+    store2 = projector.store_path(*ep2_scope)
+    ep1_mappings = projector.event_mapping_rows(*ep1_scope)
+    ep2_mappings = projector.event_mapping_rows(*ep2_scope)
+
+    # Revoking E1 in ep-1 must affect only ep-1's D, never ep-2.
+    write_events(
+        ledger, token1,
+        [_ev(3, "multi-e1-3", "record_revoked", record_id="E1", reason="ep1 revoke")],
+        "multi-ep1-revoke",
+    )
+    projector.project_pending()
+    ep1_revoked = projector.collection_snapshot(ep1_scope)
+    ep2_after_ep1_revoke = projector.collection_snapshot(ep2_scope)
+
+    # Revoking E1 in ep-2 must affect only ep-2's D, never ep-1.
+    write_events(
+        ledger, token2,
+        [_ev(3, "multi-e2-3", "record_revoked", record_id="E1", reason="ep2 revoke")],
+        "multi-ep2-revoke",
+    )
+    projector.project_pending()
+    ep1_after_ep2_revoke = projector.collection_snapshot(ep1_scope)
+    ep2_revoked = projector.collection_snapshot(ep2_scope)
+
+    checks = {
+        "ep2_unprojected_seq_is_zero": ep2_projected_before == 0,
+        "ep1_watermark_not_borrowed": ep1_projected_before > 0,
+        "ep2_unprojected_raises_lag": (
+            lag_error == ProtocolErrorCode.PROJECTION_LAG.value
+        ),
+        "separate_store_dirs": store1 is not None and store2 is not None and store1 != store2,
+        "ep1_initial_valid": (
+            ep1_initial["validity"]["E1"]["validity"] == "valid"
+            and ep1_initial["validity"]["D"]["validity"] == "valid"
+        ),
+        "ep2_initial_valid": (
+            ep2_initial["validity"]["E1"]["validity"] == "valid"
+            and ep2_initial["validity"]["D"]["validity"] == "valid"
+        ),
+        "mappings_isolated": (
+            len(ep1_mappings) == 2
+            and len(ep2_mappings) == 2
+            and {r["event_id"] for r in ep1_mappings}.isdisjoint(
+                {r["event_id"] for r in ep2_mappings}
+            )
+            and {r["dagmem_id"] for r in ep1_mappings}.isdisjoint(
+                {r["dagmem_id"] for r in ep2_mappings}
+            )
+        ),
+        "ep1_revoke_isolated_to_ep1": (
+            ep1_revoked["validity"]["E1"]["validity"] == "revoked"
+            and ep1_revoked["recheck_set"] == ["D"]
+            and ep2_after_ep1_revoke["validity"]["E1"]["validity"] == "valid"
+            and ep2_after_ep1_revoke["validity"]["D"]["validity"] == "valid"
+            and ep2_after_ep1_revoke["recheck_set"] == []
+        ),
+        "ep2_revoke_isolated_to_ep2": (
+            ep2_revoked["validity"]["E1"]["validity"] == "revoked"
+            and ep2_revoked["recheck_set"] == ["D"]
+            and ep1_after_ep2_revoke["validity"]["E1"]["validity"] == "revoked"
+            and ep1_after_ep2_revoke["recheck_set"] == ["D"]
+        ),
+    }
+    projector.close()
+    ledger.close()
+    return {
+        "name": "multi_episode_isolation",
+        "passed": all(checks.values()),
+        "checks": checks,
+        "ep1_scope": list(ep1_scope),
+        "ep2_scope": list(ep2_scope),
+        "ep2_projected_seq_before": ep2_projected_before,
+        "ep1_projected_seq_before": ep1_projected_before,
+        "lag_error": lag_error,
+        "second_projection_report": second_report,
+        "ep1_store": str(store1) if store1 is not None else None,
+        "ep2_store": str(store2) if store2 is not None else None,
+    }
+
+
 def manifest_for_evidence(binary: Path) -> dict[str, Any]:
     return collect_binary_manifest(binary, env_var=DAGMEM_ENV_VAR)
 
@@ -924,6 +1178,8 @@ __all__ = [
     "run_crash_replay_suite",
     "run_rebuild_100_events_case",
     "run_shared_template_case",
+    "run_status_crash_replay_case",
+    "run_multi_episode_isolation_case",
     "setup_scope_ledger",
     "write_events",
 ]

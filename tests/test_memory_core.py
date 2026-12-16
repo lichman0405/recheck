@@ -526,18 +526,26 @@ def test_ablation_runner_scoring_csv_markdown_with_stub_backend(tmp_path: Path) 
     assert set(results["arms"]) == set(ARM_NAMES)
     assert results["arms"]["no-memory"]["recheck_recall"] == 0.0
     assert results["arms"]["no-memory"]["missed_recheck_rate"] == 1.0
-    assert results["arms"]["dagmem"]["recheck_recall"] == 1.0
-    assert results["arms"]["dagmem"]["missed_recheck_rate"] == 0.0
-    assert results["arms"]["dagmem"]["recheck_precision"] == 1.0
-    assert results["arms"]["dagmem"]["mischange_rate"] == 0.0
+    # The stub backend exposes only native review/effective status; the dagmem
+    # arm must report those honest native metrics (no Python oracle injection).
+    assert 0.0 < results["arms"]["dagmem"]["recheck_recall"] < 1.0
+    assert results["arms"]["dagmem"]["missed_recheck_rate"] > 0.0
+    assert results["arms"]["dagmem"]["recheck_precision"] < 1.0
+    assert results["arms"]["dagmem"]["mischange_rate"] > 0.0
     assert results["arms"]["flat-log"]["recheck_recall"] < 1.0
     assert results["arms"]["flat-log"]["access_total"] > 0
     assert results["arms"]["dagmem"]["access_total"] > 0
+    for scenario_result in results["per_scenario"]:
+        dag = scenario_result["arms"]["dagmem"]
+        assert dag["proposed"] == dag["advisory"]
+        assert set(dag["proposed"]) == set(dag["details"]["native_suggested"])
+    assert set(results["by_category"]) == {s.category for s in scenarios}
     assert results["per_scenario"][0]["truth_recheck"]
     csv_path = tmp_path / "summary.csv"
     write_summary_csv(results, csv_path)
     text = csv_path.read_text(encoding="utf-8")
     assert "dagmem" in text and "no-memory" in text and "flat-log" in text
+    assert "category" in text and "multihop" in text
     table = render_markdown_table(results)
     assert "| Arm |" in table and "`dagmem`" in table
 
@@ -635,3 +643,213 @@ def test_simulated_cli_contract_boundaries_and_missing_binary(tmp_path: Path) ->
     # Contract suite refuses a non-real fake binary (never reports real pass).
     with pytest.raises(DagmemCliError):
         run_cli_contract_suite(fake, tmp_path / "fake-contract")
+
+
+# ---------------------------------------------------------------------------
+# Multi-episode isolation and status-set crash replay regressions
+# ---------------------------------------------------------------------------
+
+
+def _init_scope_budget(ledger: Ledger, scope: tuple[str, str, str], label: str):
+    lease = ledger.acquire_lease(*scope, f"writer-{label}", ttl_seconds=3600.0)
+    token = lease.to_token()
+    ledger.initialize_budget(
+        token, amount=0, idempotency_key=f"init-multi-{label}", expected_version=0
+    )
+    return token
+
+
+def test_projector_isolates_episodes_with_same_branch_and_record_id(tmp_path: Path) -> None:
+    reset_stub_stores()
+    ledger = Ledger(tmp_path / "ledger")
+    ep1 = ("exp-multi", "main", "ep-1")
+    ep2 = ("exp-multi", "main", "ep-2")
+    token1 = _init_scope_budget(ledger, ep1, "ep1")
+    ep1_events = [
+        _event(1, "record_added", record_id="E1", record_type="evidence",
+               text="episode one alpha evidence", scope=SCOPE_A),
+        _event(2, "record_added", record_id="D", record_type="claim",
+               text="episode one alpha downstream", scope=SCOPE_A, verified_inputs=("E1",)),
+    ]
+    for event in ep1_events:
+        record_memory_event(ledger, token1, event)
+
+    projector = DagmemProjector(
+        ledger,
+        tmp_path / "projector",
+        backend_factory=stub_backend_factory,
+        projector_name="multi-episode-proj",
+    )
+    projector.project_pending()
+    ep1_initial = projector.collection_snapshot(ep1)
+    ep1_store = projector.store_path(*ep1)
+    assert ep1_store is not None
+    assert ep1_initial["validity"]["E1"]["validity"] == "valid"
+
+    # Create ep-2 after ep-1 is projected; ep-2 must have exact watermark 0.
+    token2 = _init_scope_budget(ledger, ep2, "ep2")
+    ep2_events = [
+        _event(1, "record_added", record_id="E1", record_type="evidence",
+               text="episode two beta evidence", scope=SCOPE_B),
+        _event(2, "record_added", record_id="D", record_type="claim",
+               text="episode two beta downstream", scope=SCOPE_B, verified_inputs=("E1",)),
+    ]
+    for event in ep2_events:
+        record_memory_event(ledger, token2, event)
+
+    assert projector.projected_seq(ep2) == 0
+    assert projector.projected_seq(ep1) > 0
+    with pytest.raises(ProtocolError) as lag_exc:
+        projector.collection_snapshot(ep2)
+    assert lag_exc.value.code == ProtocolErrorCode.PROJECTION_LAG
+
+    projector.project_pending()
+    ep2_initial = projector.collection_snapshot(ep2)
+    ep2_store = projector.store_path(*ep2)
+    assert ep2_store is not None and ep2_store != ep1_store
+    assert ep2_initial["validity"]["E1"]["validity"] == "valid"
+    ep1_mappings = projector.event_mapping_rows(*ep1)
+    ep2_mappings = projector.event_mapping_rows(*ep2)
+    assert len(ep1_mappings) == 2 and len(ep2_mappings) == 2
+    assert {r["dagmem_id"] for r in ep1_mappings}.isdisjoint(
+        {r["dagmem_id"] for r in ep2_mappings}
+    )
+
+    # Revoke E1 in ep-1; ep-2 must stay clean and valid.
+    record_memory_event(
+        ledger, token1,
+        _event(3, "record_revoked", record_id="E1", reason="ep1 revoke"),
+    )
+    projector.project_pending()
+    ep1_revoked = projector.collection_snapshot(ep1)
+    ep2_after = projector.collection_snapshot(ep2)
+    assert ep1_revoked["validity"]["E1"]["validity"] == "revoked"
+    assert ep1_revoked["recheck_set"] == ["D"]
+    assert ep2_after["validity"]["E1"]["validity"] == "valid"
+    assert ep2_after["validity"]["D"]["validity"] == "valid"
+    assert ep2_after["recheck_set"] == []
+
+    # Revoke E1 in ep-2; ep-2 rechecks independently, ep-1 unchanged.
+    record_memory_event(
+        ledger, token2,
+        _event(3, "record_revoked", record_id="E1", reason="ep2 revoke"),
+    )
+    projector.project_pending()
+    ep2_revoked = projector.collection_snapshot(ep2)
+    assert ep2_revoked["validity"]["E1"]["validity"] == "revoked"
+    assert ep2_revoked["recheck_set"] == ["D"]
+    assert projector.collection_snapshot(ep1)["recheck_set"] == ["D"]
+    projector.close()
+    ledger.close()
+
+
+def test_outbox_crash_replay_status_set_reconciles_and_validates(tmp_path: Path) -> None:
+    reset_stub_stores()
+    ledger = Ledger(tmp_path / "ledger")
+    scope = ("exp-status-crash", "main", "ep")
+    token = _init_scope_budget(ledger, scope, "status")
+    events = [
+        _event(1, "record_added", record_id="U", record_type="evidence",
+               text="status crash upstream", scope=SCOPE_A),
+        _event(2, "record_added", record_id="D", record_type="claim",
+               text="status crash downstream", scope=SCOPE_A, verified_inputs=("U",)),
+        _event(3, "record_revoked", record_id="U", reason="status crash revoke"),
+    ]
+    event_ids = [record_memory_event(ledger, token, e).event.event_id for e in events]
+    revoke_event_id = event_ids[2]
+
+    def crash_hook(point: str, info: dict[str, Any]) -> None:
+        if point == "after_dagmem_apply" and info.get("event_id") == revoke_event_id:
+            raise CrashInjected(point)
+
+    projector = DagmemProjector(
+        ledger,
+        tmp_path / "proj-status",
+        backend_factory=stub_backend_factory,
+        projector_name="proj-status",
+    )
+    with pytest.raises(CrashInjected):
+        projector.project_pending(fault_hook=crash_hook)
+    with pytest.raises(ProtocolError) as lag_exc:
+        projector.collection_snapshot(scope)
+    assert lag_exc.value.code == ProtocolErrorCode.PROJECTION_LAG
+    projector.close()
+
+    replay = DagmemProjector(
+        ledger,
+        tmp_path / "proj-status",
+        backend_factory=stub_backend_factory,
+        projector_name="proj-status",
+    )
+    report = replay.project_pending()
+    assert revoke_event_id in report["reconciled_events"]
+    mappings = replay.event_mapping_rows(*scope)
+    revoke_rows = [row for row in mappings if row["event_id"] == revoke_event_id]
+    assert len(revoke_rows) == 1
+    assert revoke_rows[0]["memory_kind"] == "record_revoked"
+    u_row = next(row for row in mappings if row["logical_record_id"] == "U"
+                 and row["memory_kind"] == "record_added")
+    assert revoke_rows[0]["dagmem_target_id"] == u_row["dagmem_id"]
+    snapshot = replay.collection_snapshot(scope)
+    assert snapshot["validity"]["U"]["validity"] == "revoked"
+    assert snapshot["recheck_set"] == ["D"]
+    replay.close()
+
+    clean = DagmemProjector(
+        ledger,
+        tmp_path / "proj-status-clean",
+        backend_factory=stub_backend_factory,
+        projector_name="proj-status-clean",
+    )
+    clean.project_pending()
+    clean_snapshot = clean.collection_snapshot(scope)
+    assert snapshot["snapshot_digest"] == clean_snapshot["snapshot_digest"]
+    clean.close()
+    ledger.close()
+
+    # Mismatch between the orphaned status state and the replayed event must
+    # raise PROJECTION_STATE_CORRUPT instead of trusting the orphan commit.
+    ledger2 = Ledger(tmp_path / "ledger-corrupt")
+    scope2 = ("exp-status-corrupt", "main", "ep")
+    token2 = _init_scope_budget(ledger2, scope2, "corrupt")
+    corrupt_events = [
+        _event(1, "record_added", record_id="U", record_type="evidence",
+               text="corrupt upstream", scope=SCOPE_A),
+        _event(2, "record_revoked", record_id="U", reason="corrupt revoke"),
+    ]
+    corrupt_ids = [
+        record_memory_event(ledger2, token2, e).event.event_id for e in corrupt_events
+    ]
+    corrupt_revoke_id = corrupt_ids[1]
+
+    def corrupt_hook(point: str, info: dict[str, Any]) -> None:
+        if point == "after_dagmem_apply" and info.get("event_id") == corrupt_revoke_id:
+            raise CrashInjected(point)
+
+    corrupt_proj = DagmemProjector(
+        ledger2,
+        tmp_path / "proj-corrupt",
+        backend_factory=stub_backend_factory,
+        projector_name="proj-corrupt",
+    )
+    with pytest.raises(CrashInjected):
+        corrupt_proj.project_pending(fault_hook=corrupt_hook)
+    store = corrupt_proj.store_path(*scope2)
+    assert store is not None
+    u_mapping = next(
+        row for row in corrupt_proj.event_mapping_rows(*scope2)
+        if row["logical_record_id"] == "U" and row["memory_kind"] == "record_added"
+    )
+    # Tamper the orphaned dagmem explicit status so it no longer matches.
+    StubDagmemBackend(store).data["explicit"][u_mapping["dagmem_id"]] = "confirmed"
+    corrupt_proj.close()
+    with pytest.raises(ProtocolError) as corrupt_exc:
+        DagmemProjector(
+            ledger2,
+            tmp_path / "proj-corrupt",
+            backend_factory=stub_backend_factory,
+            projector_name="proj-corrupt",
+        ).project_pending()
+    assert corrupt_exc.value.code == ProtocolErrorCode.PROJECTION_STATE_CORRUPT
+    ledger2.close()
+
