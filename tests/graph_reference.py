@@ -50,13 +50,15 @@ def _reference_overlap(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bo
         return False
     if a["is_complete"] is False or b["is_complete"] is False:
         return True
-    if a["source_id"] is not None and b["source_id"] == a["source_id"]:
-        return True
-    if a["instrument_id"] is not None and b["instrument_id"] == a["instrument_id"]:
-        return True
-    a_has_key = a["source_id"] is not None or a["instrument_id"] is not None
-    b_has_key = b["source_id"] is not None or b["instrument_id"] is not None
-    if not a_has_key or not b_has_key:
+    comparable_axes = 0
+    for axis in ("source_id", "instrument_id"):
+        a_value = a[axis]
+        b_value = b[axis]
+        if a_value is not None and b_value is not None:
+            if a_value == b_value:
+                return True
+            comparable_axes += 1
+    if comparable_axes == 0:
         return True
     return False
 
@@ -123,19 +125,6 @@ def _replay_raw(events: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]]
     return nodes, edges
 
 
-def _supersedes_chain_reaches(nodes: dict[str, dict[str, Any]], newer: str, older: str) -> bool:
-    seen: set[str] = set()
-    cursor = nodes[newer]["supersedes"]
-    while cursor is not None:
-        if cursor == older:
-            return True
-        if cursor in seen:
-            return False
-        seen.add(cursor)
-        cursor = nodes[cursor]["supersedes"]
-    return False
-
-
 def _all_path_edge_max(
     start: str, adjacency: dict[str, list[dict[str, Any]]]
 ) -> dict[str, int]:
@@ -170,17 +159,14 @@ def reference_snapshot(
 
     incoming_verified: dict[str, bool] = {}
     adjacency: dict[str, list[dict[str, Any]]] = {}
-    incoming_prop: dict[str, list[dict[str, Any]]] = {}
     for node_id in nodes:
         incoming_verified[node_id] = False
         adjacency[node_id] = []
-        incoming_prop[node_id] = []
     for edge in edges:
         if edge["kind"] == "verified":
             incoming_verified[edge["downstream"]] = True
         if edge["kind"] in ("declared", "verified"):
             adjacency[edge["upstream"]].append(edge)
-            incoming_prop[edge["downstream"]].append(edge)
 
     gaps: dict[str, list[str]] = {}
     for node_id, node in nodes.items():
@@ -220,17 +206,6 @@ def reference_snapshot(
             if not gaps[downstream_id]:
                 continue
             if not _reference_overlap(downstream["scope"], upstream["scope"]):
-                continue
-            insulated = False
-            if gaps[downstream_id] == ["missing_reliable_dependency"]:
-                for edge in incoming_prop[downstream_id]:
-                    newer_id = edge["upstream"]
-                    if nodes[newer_id]["validity"] != "valid":
-                        continue
-                    if _supersedes_chain_reaches(nodes, newer_id, upstream_id):
-                        insulated = True
-                        break
-            if insulated:
                 continue
             downstream_scope_seq = downstream["scope_seq"]
             upstream_scope_seq = upstream["scope_seq"]
@@ -351,6 +326,18 @@ _SCOPE_POOL: list[dict[str, Any] | None] = [
         "source_id": "srcA",
         "instrument_id": None,
         "is_complete": False,
+    },
+    {
+        "domain": "materials",
+        "source_id": None,
+        "instrument_id": "inst1",
+        "is_complete": True,
+    },
+    {
+        "domain": "materials",
+        "source_id": "srcA",
+        "instrument_id": None,
+        "is_complete": True,
     },
     {
         "domain": "materials",

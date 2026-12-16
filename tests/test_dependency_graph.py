@@ -30,6 +30,7 @@ from recheck.core import (
     graph_snapshot_digest,
     new_graph_state,
     rebuild_graph_snapshot,
+    scopes_overlap,
 )
 from recheck.protocol import ProtocolError, ProtocolErrorCode, canonical_hash, canonical_json_str
 
@@ -334,15 +335,26 @@ def test_version_replacement_history_and_new_revision_insulation() -> None:
         }
     ]
 
-    # New ClaimRevision referencing the new version (declared edge only) is
-    # insulated from the superseded old version by replacement semantics.
-    graph.add_node("new_claim", kind="claim", scope=_scope())
+    # A new ClaimRevision with only a model-proposed declared edge still has
+    # missing_reliable_dependency and stays subject to conservative scope
+    # expansion from the superseded old version. Only a verified incoming
+    # dependency with complete scope (coverage_gaps == []) is exempt.
+    new_claim_event = graph.add_node("new_claim", kind="claim", scope=_scope())
     graph.add_edge("v2", "new_claim", "declared")
     graph.add_node("new_claim_verified", kind="claim", scope=_scope())
     graph.add_edge("v2", "new_claim_verified", "verified")
     snapshot = graph.snapshot()
     assert snapshot["nodes"]["new_claim"]["coverage_gaps"] == ["missing_reliable_dependency"]
-    assert snapshot["nodes"]["new_claim"]["needs_recheck"] is False
+    assert snapshot["nodes"]["new_claim"]["needs_recheck"] is True
+    assert snapshot["nodes"]["new_claim"]["recheck_reasons"] == [
+        {
+            "kind": "coverage_gap",
+            "upstream": "v1",
+            "seq": new_claim_event.seq,
+            "via": "scope",
+            "cause_status": "superseded",
+        }
+    ]
     assert snapshot["nodes"]["new_claim_verified"]["coverage_gaps"] == []
     assert snapshot["nodes"]["new_claim_verified"]["needs_recheck"] is False
 
@@ -366,7 +378,16 @@ def test_version_replacement_history_and_new_revision_insulation() -> None:
             "cause_status": "revoked",
         }
     ]
-    assert snapshot["nodes"]["new_claim"]["needs_recheck"] is False
+    assert snapshot["nodes"]["new_claim"]["needs_recheck"] is True
+    assert snapshot["nodes"]["new_claim"]["recheck_reasons"] == [
+        {
+            "kind": "coverage_gap",
+            "upstream": "v1",
+            "seq": revoke_old.seq,
+            "via": "scope",
+            "cause_status": "revoked",
+        }
+    ]
     assert snapshot["nodes"]["new_claim_verified"]["needs_recheck"] is False
 
     # Chain replacement preserves each version's history.
@@ -529,7 +550,16 @@ def test_missing_edges_and_conservative_scope_expansion_declared_cannot_shrink()
     graph_e.supersede("v1", "v2")
     graph_e.revoke("v1")
     snapshot_e = graph_e.snapshot()
-    assert snapshot_e["nodes"]["D_declared_only"]["needs_recheck"] is False
+    assert snapshot_e["nodes"]["D_declared_only"]["coverage_gaps"] == [
+        "missing_reliable_dependency"
+    ]
+    assert snapshot_e["nodes"]["D_declared_only"]["needs_recheck"] is True
+    assert any(
+        reason["kind"] == "coverage_gap"
+        and reason["upstream"] == "v1"
+        and reason["via"] == "scope"
+        for reason in snapshot_e["nodes"]["D_declared_only"]["recheck_reasons"]
+    )
     assert snapshot_e["nodes"]["D_inc"]["needs_recheck"] is True
     assert any(
         reason["kind"] == "coverage_gap" and reason["upstream"] == "v1"
@@ -578,6 +608,137 @@ def test_missing_edges_and_conservative_scope_expansion_declared_cannot_shrink()
         "via": "scope",
         "cause_status": "uncovered",
     } in reasons_d
+
+
+def test_declared_and_observed_edges_cannot_shrink_recheck_nodes() -> None:
+    # Regression for review P1.2/01 CE1: an unverified declared edge must not
+    # insulate a claim with missing_reliable_dependency from conservative scope
+    # expansion, even when the newer revision supersedes a revoked old version.
+    scope = SourceScope(
+        domain="materials", source_id="src_1", instrument_id="inst_1", is_complete=True
+    )
+    graph = DependencyGraph()
+    graph.add_node("ev_v1", kind="evidence", scope=scope)
+    graph.add_node("ev_v2", kind="evidence", scope=scope)
+    graph.add_node("claim_a", kind="claim", scope=scope)
+    graph.supersede("ev_v1", "ev_v2")
+    graph.revoke("ev_v1")
+    before = graph.get_node("claim_a")["needs_recheck"]
+    assert before is True
+    assert graph.recheck_nodes() == ["claim_a"]
+
+    for edge_kind in ("declared", "observed"):
+        extended = DependencyGraph.from_events(graph.events)
+        extended.add_edge("ev_v2", "claim_a", edge_kind)
+        node = extended.get_node("claim_a")
+        assert node["coverage_gaps"] == ["missing_reliable_dependency"]
+        assert node["needs_recheck"] is True
+        assert set(graph.recheck_nodes()) <= set(extended.recheck_nodes())
+        assert any(
+            reason["kind"] == "coverage_gap"
+            and reason["upstream"] == "ev_v1"
+            and reason["via"] == "scope"
+            for reason in node["recheck_reasons"]
+        )
+
+    # Only a domain-verified incoming edge with complete scope removes the
+    # coverage gap and exempts the new revision from old-version expansion.
+    verified = DependencyGraph.from_events(graph.events)
+    verified.add_edge("ev_v2", "claim_a", "verified")
+    node = verified.get_node("claim_a")
+    assert node["coverage_gaps"] == []
+    assert node["needs_recheck"] is False
+
+
+def test_scopes_overlap_without_common_comparable_axis_is_conservative() -> None:
+    source_only = _scope("materials", "s1", None, True)
+    instrument_only = _scope("materials", None, "inst_1", True)
+    # No axis is populated on both sides: disjointness is unprovable.
+    assert scopes_overlap(source_only.to_dict(), instrument_only.to_dict()) is True
+    assert scopes_overlap(instrument_only.to_dict(), source_only.to_dict()) is True
+    # One shared key axis proves overlap.
+    assert (
+        scopes_overlap(
+            _scope("materials", "s1", "inst_1").to_dict(),
+            _scope("materials", "s1", "inst_2").to_dict(),
+        )
+        is True
+    )
+    assert (
+        scopes_overlap(
+            _scope("materials", "s1", "inst_1").to_dict(),
+            _scope("materials", "s2", "inst_1").to_dict(),
+        )
+        is True
+    )
+    # At least one comparable axis that differs, with all comparable axes
+    # differing, proves disjointness.
+    assert (
+        scopes_overlap(
+            _scope("materials", "s1", "inst_1").to_dict(),
+            _scope("materials", "s2", "inst_2").to_dict(),
+        )
+        is False
+    )
+    assert (
+        scopes_overlap(
+            _scope("materials", "s1", None).to_dict(),
+            _scope("materials", "s2", "inst_1").to_dict(),
+        )
+        is False
+    )
+    # Domain-level complete scopes with no keys cannot be proven disjoint.
+    assert (
+        scopes_overlap(
+            _scope("materials", None, None).to_dict(),
+            _scope("materials", "s1", "inst_1").to_dict(),
+        )
+        is True
+    )
+    # Missing or incomplete scopes / different domains keep prior semantics.
+    assert scopes_overlap(None, source_only.to_dict()) is True
+    assert scopes_overlap(source_only.to_dict(), instrument_only.to_dict()) is True
+    assert (
+        scopes_overlap(
+            _scope("materials", "s1", None, False).to_dict(),
+            _scope("materials", "s2", None, True).to_dict(),
+        )
+        is True
+    )
+    assert (
+        scopes_overlap(
+            _scope("materials", "s1", None).to_dict(),
+            _scope("software", "s1", None).to_dict(),
+        )
+        is False
+    )
+
+    # Regression for review P1.2/01 CE2: revoking a source-only evidence node
+    # must conservatively mark a same-domain instrument-only claim for recheck.
+    graph = DependencyGraph()
+    graph.add_node(
+        "ev_src_only",
+        kind="evidence",
+        scope=SourceScope(
+            domain="materials", source_id="s1", instrument_id=None, is_complete=True
+        ),
+    )
+    graph.add_node(
+        "claim_inst_only",
+        kind="claim",
+        scope=SourceScope(
+            domain="materials", source_id=None, instrument_id="inst_1", is_complete=True
+        ),
+    )
+    graph.revoke("ev_src_only")
+    node = graph.get_node("claim_inst_only")
+    assert node["needs_recheck"] is True
+    assert any(
+        reason["kind"] == "coverage_gap"
+        and reason["upstream"] == "ev_src_only"
+        and reason["via"] == "scope"
+        for reason in node["recheck_reasons"]
+    )
 
 
 def test_archived_intermediate_nodes_propagate_and_unarchive_recomputes() -> None:
@@ -933,6 +1094,67 @@ def test_random_500_graphs_match_independent_naive_reference() -> None:
     assert feature_counts["coverage_gap_reason_graphs"] >= 200
     assert feature_counts["archived_node_recheck_graphs"] >= 100
     assert feature_counts["replacement_new_claim_graphs"] >= 50
+
+
+def test_random_500_graphs_declared_and_observed_edges_are_monotone_non_shrinking() -> None:
+    import random
+
+    graph_count = 500
+    checked_candidates = 0
+    valid_edges_added = 0
+    for index in range(graph_count):
+        events = generate_graph_events(index)
+        graph = DependencyGraph.from_events(events)
+        base_snapshot = graph.snapshot()
+        base_recheck = set(base_snapshot["recheck_nodes"])
+
+        state = new_graph_state()
+        for event in graph.events:
+            state = apply_graph_event(state, event)
+        node_ids = sorted(base_snapshot["nodes"])
+        existing = {
+            (edge["upstream"], edge["downstream"], edge["kind"])
+            for edge in base_snapshot["edges"]
+        }
+        candidates = [
+            (upstream, downstream, kind)
+            for upstream in node_ids
+            for downstream in node_ids
+            if upstream != downstream
+            for kind in ("declared", "observed")
+            if (upstream, downstream, kind) not in existing
+        ]
+        # Exhaustively check every candidate on a subset of graphs and a
+        # deterministic sample on the rest to keep the 500-graph sweep fast.
+        if index < 50:
+            selected = candidates
+        else:
+            rng = random.Random(20261216 * 1_000_003 + index + 17_000_000)
+            selected = rng.sample(candidates, min(12, len(candidates)))
+        for upstream, downstream, kind in selected:
+            candidate_event = GraphEvent(
+                seq=len(events) + 1,
+                kind="edge_added",
+                payload={
+                    "upstream": upstream,
+                    "downstream": downstream,
+                    "kind": kind,
+                },
+            )
+            try:
+                next_state = apply_graph_event(state, candidate_event)
+            except ProtocolError:
+                # Cyclic or otherwise rejected additions do not apply.
+                continue
+            checked_candidates += 1
+            valid_edges_added += 1
+            after_recheck = set(compute_graph_snapshot(next_state)["recheck_nodes"])
+            assert base_recheck <= after_recheck, (
+                f"graph[{index}] adding {kind} edge {upstream}->{downstream} "
+                f"shrunk recheck_nodes {sorted(base_recheck)} -> {sorted(after_recheck)}"
+            )
+    assert checked_candidates >= 4000
+    assert valid_edges_added >= 4000
 
 
 def test_query_at_all_cursors_for_random_graphs_matches_executed_snapshots() -> None:

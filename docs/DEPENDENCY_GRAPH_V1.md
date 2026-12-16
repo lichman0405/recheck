@@ -75,8 +75,9 @@ where `seq` is the sequence number of the `edge_added` event.
 - A duplicate edge triple `(upstream, downstream, kind)` is rejected with
   `RECHECK_E_DUPLICATE_EDGE`. The same ordered pair may carry multiple
   distinct kinds; propagation still yields one reason per upstream node.
-- Model-proposed `declared` edges cannot shrink the independent scope-based
-  recheck range; see §5.
+- Model-proposed `declared` edges and `observed` edges cannot shrink the
+  independent scope-based recheck range: adding either kind is monotone
+  non-shrinking for `recheck_nodes`; see §5.
 
 ### 1.3 Three orthogonal independent states
 
@@ -257,11 +258,16 @@ is treated as a primary source that does not require upstream dependency edges.
 3. If `not a.is_complete` or `not b.is_complete`: `true` (incomplete scope is
    broadened to the whole domain).
 4. Both complete and same domain:
+   - Consider only key axes (`source_id`, `instrument_id`) that are non-null
+     on **both** sides ("comparable axes").
    - `true` if both have non-null `source_id` and they are equal;
    - `true` if both have non-null `instrument_id` and they are equal;
-   - `true` if either scope has both `source_id is null` and
-     `instrument_id is null` (domain-level match);
-   - otherwise `false`.
+   - `false` only if at least one comparable axis exists and **all** comparable
+     axes differ (disjointness is proven);
+   - `true` if no comparable axis exists (for example, one side has only
+     `source_id` and the other only `instrument_id`, or either scope has both
+     key axes `null`) — overlap cannot be disproven, so the conservative result
+     is overlap.
 
 ### 5.2 Invalidating statuses
 
@@ -312,20 +318,20 @@ or edges connect them (diamonds never duplicate reasons or edges).
 
 - For every node `D != U` with non-empty `coverage_gaps[D]` and
   `scopes_overlap(D.scope, U.scope)`:
-  - **Replacement insulation** applies only when
-    `coverage_gaps[D] == ["missing_reliable_dependency"]` (scope is present and
-    complete; only a verified incoming edge is absent). In that case, if there
-    exists an incoming propagating edge `V -> D` (`declared` or `verified`)
-    where `V.validity == "valid"` and `U` appears in the transitive
-    `supersedes` chain starting at `V` (follow `V.supersedes` repeatedly), then
-    `D` is insulated and no scope reason is added.
-    - `observed` edges never insulate.
-    - Nodes with `missing_scope` or `incomplete_scope` are never insulated;
-      their scope coverage gap always remains conservative.
-    - Unrelated or same-scope valid nodes do not insulate a deficient node, so
-      model-proposed `declared` edges cannot shrink the independent scope
-      recheck range.
-  - Otherwise add candidate reason:
+  - There is **no** edge-based insulation exemption for coverage-deficient
+    nodes. A node is exempt from this scope expansion only when
+    `coverage_gaps[D] == []`, i.e. it has a complete scope, is not missing its
+    scope, and (for non-evidence nodes) has a domain-`verified` incoming
+    dependency edge. Such a node is already skipped above because its
+    coverage-gap list is empty.
+  - Adding a model-proposed `declared` edge or an `observed` edge can never
+    remove a coverage gap and therefore can never shrink `recheck_nodes`; in
+    particular, a new `ClaimRevision` with only a `declared` (or `observed`)
+    dependency still has `missing_reliable_dependency` and remains subject to
+    conservative scope expansion from an invalidated old version. Adding any
+    `declared` or `observed` edge to any graph satisfies
+    `recheck_nodes(G + edge) ⊇ recheck_nodes(G)`.
+  - Add candidate reason:
 
 ```json
 {
@@ -415,7 +421,10 @@ event history into plain dictionaries and brute-force enumerates paths from
 scratch. The fixed-seed generator (`seed=20261216`, 500 graphs) covers
 multi-parent, diamond, archive/unarchive, version replacement with new claim
 revisions, revoke-confirm-revoke, mixed `observed`/`declared`/`verified` edges,
-missing/incomplete scopes, and coverage gaps. Tests require 500/500 zero
-differences item-by-item for `visibility`, `validity`, `needs_recheck`,
-`recheck_reasons`, `coverage_gaps`, and `default_visible_nodes`, plus
-cursor-by-cursor replay equality for every cursor `0..N`.
+missing/incomplete scopes, complete scopes with disjoint/partially-absent key
+axes, and coverage gaps. Tests require 500/500 zero differences item-by-item
+for `visibility`, `validity`, `needs_recheck`, `recheck_reasons`,
+`coverage_gaps`, and `default_visible_nodes`, plus cursor-by-cursor replay
+equality for every cursor `0..N`. They also assert the monotonicity property
+that adding any `declared` or `observed` edge never removes a node from
+`recheck_nodes`.

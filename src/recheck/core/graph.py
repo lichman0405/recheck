@@ -524,17 +524,16 @@ def scopes_overlap(scope_a: Mapping[str, Any] | None, scope_b: Mapping[str, Any]
         return False
     if not scope_a["is_complete"] or not scope_b["is_complete"]:
         return True
-    a_source = scope_a["source_id"]
-    b_source = scope_b["source_id"]
-    a_instrument = scope_a["instrument_id"]
-    b_instrument = scope_b["instrument_id"]
-    if a_source is not None and b_source is not None and a_source == b_source:
-        return True
-    if a_instrument is not None and b_instrument is not None and a_instrument == b_instrument:
-        return True
-    if (a_source is None and a_instrument is None) or (
-        b_source is None and b_instrument is None
-    ):
+    comparable_axes = 0
+    for axis in ("source_id", "instrument_id"):
+        a_value = scope_a[axis]
+        b_value = scope_b[axis]
+        if a_value is not None and b_value is not None:
+            if a_value == b_value:
+                return True
+            comparable_axes += 1
+    if comparable_axes == 0:
+        # No key axis is populated on both sides; disjointness is unprovable.
         return True
     return False
 
@@ -561,21 +560,6 @@ def _topological_order(nodes: Mapping[str, Any], edges: list[dict[str, Any]]) ->
             "Dependency graph contains a cycle",
         )
     return order
-
-
-def _supersedes_ancestors(nodes: Mapping[str, dict[str, Any]]) -> dict[str, set[str]]:
-    ancestors: dict[str, set[str]] = {}
-    for node_id in nodes:
-        seen: set[str] = set()
-        current = nodes[node_id].get("supersedes")
-        guard = 0
-        while current is not None and current not in seen and guard <= len(nodes):
-            seen.add(current)
-            ancestors_prev = nodes.get(current)
-            current = ancestors_prev.get("supersedes") if ancestors_prev is not None else None
-            guard += 1
-        ancestors[node_id] = seen
-    return ancestors
 
 
 def compute_graph_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
@@ -611,7 +595,6 @@ def compute_graph_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
         coverage_gaps[node_id] = sorted(gaps)
 
     topo_order = _topological_order(nodes, edges)
-    supersedes_ancestors = _supersedes_ancestors(nodes)
     invalid_nodes = sorted(
         node_id
         for node_id, node in nodes.items()
@@ -670,19 +653,6 @@ def compute_graph_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
             if not coverage_gaps[downstream_id]:
                 continue
             if not scopes_overlap(downstream["scope"], upstream["scope"]):
-                continue
-            insulated = False
-            if coverage_gaps[downstream_id] == ["missing_reliable_dependency"]:
-                for edge in propagating_incoming[downstream_id]:
-                    source_id = edge["upstream"]
-                    source_node = nodes[source_id]
-                    if (
-                        source_node["validity"] == "valid"
-                        and upstream_id in supersedes_ancestors[source_id]
-                    ):
-                        insulated = True
-                        break
-            if insulated:
                 continue
             causal_seq = max(
                 upstream_seq,
