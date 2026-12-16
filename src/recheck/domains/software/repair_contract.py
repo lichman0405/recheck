@@ -10,7 +10,9 @@ from typing import Any, Mapping, Sequence
 from recheck.domains.software.checkers import (
     CHECKER_DIGEST,
     FixedCheckRunner,
+    _coverage_is_inconsistent,
     compute_input_digest,
+    validate_check_id,
     validate_receipt,
 )
 from recheck.protocol.canonical import canonical_hash, canonical_json_str
@@ -68,18 +70,43 @@ def evaluate_repair_contract(
     linked_receipts: dict[str, dict[str, Any]] = {}
     open_reasons: list[str] = []
 
+    normalized_required: list[str] = []
+    seen_required: set[str] = set()
+    for raw_check_id in required_check_ids:
+        check_id = validate_check_id(raw_check_id)
+        if check_id in seen_required:
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                f"Duplicate required check_id: {check_id!r}",
+                details={"check_id": check_id},
+            )
+        seen_required.add(check_id)
+        normalized_required.append(check_id)
+    if not normalized_required:
+        open_reasons.append("no_required_checks")
+
     for anomaly in extra_tool_anomalies:
         entry = dict(anomaly)
         entry.setdefault("queue", "checker_anomalies")
         tool_anomalies.append(entry)
 
-    for check_id in required_check_ids:
+    for check_id in normalized_required:
         receipt = receipts_by_check.get(check_id)
         if receipt is None:
             missing_checks.append(check_id)
             open_reasons.append(f"missing_check_receipt:{check_id}")
             continue
-        validate_receipt(receipt)
+        try:
+            validate_receipt(receipt)
+        except ProtocolError as exc:
+            # Inconsistent coverage is also flagged as an open coverage gap and
+            # blocked below instead of aborting evaluation; all other receipt
+            # protocol violations (including tampered receipt_hash) propagate.
+            if not (
+                exc.code == ProtocolErrorCode.INVALID_VALUE
+                and _coverage_is_inconsistent(receipt.get("coverage"))
+            ):
+                raise
         if receipt.get("check_id") != check_id:
             raise ProtocolError(
                 ProtocolErrorCode.SOFTWARE_CHECK_ERROR,
@@ -111,7 +138,23 @@ def evaluate_repair_contract(
             )
             open_reasons.append(f"checker_digest_mismatch:{check_id}")
 
-        if current_input_digests is not None and check_id in current_input_digests:
+        fingerprint_mismatch = receipt.get("project_fingerprint") != project_fingerprint
+        current_digest_present = (
+            current_input_digests is not None and check_id in current_input_digests
+        )
+        if fingerprint_mismatch and not current_digest_present:
+            stale_checks.append(
+                {
+                    "check_id": check_id,
+                    "reason": "project_fingerprint_mismatch_without_current_input_digest",
+                    "expected": project_fingerprint,
+                    "actual": receipt.get("project_fingerprint"),
+                    "receipt_input_digest": receipt.get("input_digest"),
+                    "current_input_digest": None,
+                }
+            )
+            open_reasons.append(f"project_fingerprint_mismatch:{check_id}")
+        elif current_digest_present:
             if receipt.get("input_digest") != current_input_digests[check_id]:
                 stale_checks.append(
                     {
@@ -124,13 +167,32 @@ def evaluate_repair_contract(
                 open_reasons.append(f"stale_input_digest:{check_id}")
 
         coverage = receipt.get("coverage")
-        if not isinstance(coverage, dict) or coverage.get("is_complete") is not True:
-            gaps = list(coverage.get("coverage_gaps", []) or []) if isinstance(coverage, dict) else []
+        coverage_ok = isinstance(coverage, dict) and coverage.get("is_complete") is True
+        gaps: list[Any] = []
+        missing_inputs: list[Any] = []
+        dependency_manifest_complete: Any = None
+        if isinstance(coverage, dict):
+            raw_gaps = coverage.get("coverage_gaps", []) or []
+            gaps = list(raw_gaps) if isinstance(raw_gaps, list) else [raw_gaps]
+            raw_missing = coverage.get("missing_inputs", []) or []
+            missing_inputs = list(raw_missing) if isinstance(raw_missing, list) else [raw_missing]
+            scope = coverage.get("scope") if isinstance(coverage.get("scope"), dict) else {}
+            dependency_manifest_complete = scope.get("dependency_manifest_complete")
+            if gaps or missing_inputs:
+                coverage_ok = False
+            if fingerprint_mismatch:
+                if dependency_manifest_complete is not True:
+                    coverage_ok = False
+            elif dependency_manifest_complete is False:
+                coverage_ok = False
+        if not coverage_ok:
             coverage_gaps.append(
                 {
                     "kind": "incomplete_check_coverage",
                     "check_id": check_id,
                     "coverage_gaps": gaps,
+                    "missing_inputs": missing_inputs,
+                    "dependency_manifest_complete": dependency_manifest_complete,
                 }
             )
             open_reasons.append(f"incomplete_check_coverage:{check_id}")
@@ -170,6 +232,8 @@ def evaluate_repair_contract(
                     }
                 )
             open_reasons.append("sure_tool_execution_error")
+        if sure_report is None and execution_status != "ok":
+            open_reasons.append("missing_sure_report")
 
     open_blocking_findings: list[dict[str, Any]] = []
     critical_not_checked: list[dict[str, Any]] = []
@@ -188,6 +252,63 @@ def evaluate_repair_contract(
                 }
             )
             open_reasons.append(f"sure_critical_not_checked:{nc.id}")
+
+        sure_totals = (
+            sure_report.get("totals")
+            if isinstance(sure_report, Mapping)
+            else getattr(sure_report, "totals", None)
+        )
+        could_not_run = (
+            sure_totals.get("could_not_run")
+            if isinstance(sure_totals, Mapping)
+            else getattr(sure_totals, "could_not_run", 0)
+        )
+        open_findings_count = (
+            sure_totals.get("open_findings")
+            if isinstance(sure_totals, Mapping)
+            else getattr(sure_totals, "open_findings", 0)
+        )
+        if isinstance(could_not_run, int) and could_not_run > 0:
+            coverage_gaps.append(
+                {
+                    "kind": "sure_checks_could_not_run",
+                    "could_not_run": could_not_run,
+                }
+            )
+            open_reasons.append("sure_checks_could_not_run")
+
+        sure_aggregate = (
+            sure_report.get("aggregate")
+            if isinstance(sure_report, Mapping)
+            else getattr(sure_report, "aggregate", None)
+        )
+        sure_severity = (
+            sure_aggregate.get("severity")
+            if isinstance(sure_aggregate, Mapping)
+            else getattr(sure_aggregate, "severity", "")
+        )
+        if str(sure_severity or "").strip().lower() in (
+            "blocks_hand_off",
+            "must_fix",
+            "must fix",
+        ):
+            open_reasons.append("sure_aggregate_blocks_hand_off")
+
+        sure_findings = (
+            sure_report.get("findings")
+            if isinstance(sure_report, Mapping)
+            else getattr(sure_report, "findings", ())
+        )
+        try:
+            findings_len = len(sure_findings) if sure_findings is not None else 0
+        except TypeError:
+            findings_len = 0
+        if (
+            isinstance(open_findings_count, int)
+            and open_findings_count > 0
+            and findings_len == 0
+        ):
+            open_reasons.append("sure_unexpanded_open_findings")
     for finding in extra_findings:
         if not isinstance(finding, Mapping):
             continue
@@ -211,7 +332,7 @@ def evaluate_repair_contract(
     contract: dict[str, Any] = {
         "schema_version": CONTRACT_SCHEMA_VERSION,
         "project_fingerprint": project_fingerprint,
-        "required_checks": list(required_check_ids),
+        "required_checks": normalized_required,
         "linked_receipts": linked_receipts,
         "missing_checks": missing_checks,
         "failed_checks": failed_checks,
@@ -234,7 +355,7 @@ def evaluate_repair_contract(
         {
             "schema_version": CONTRACT_SCHEMA_VERSION,
             "project_fingerprint": project_fingerprint,
-            "required_checks": list(required_check_ids),
+            "required_checks": normalized_required,
             "linked_receipts": linked_receipts,
             "open_reasons": open_reasons,
             "status": status,

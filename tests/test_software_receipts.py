@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 from pathlib import Path
 
@@ -429,3 +430,353 @@ def test_dependency_graph_structure_and_coverage_gaps() -> None:
     snapshot = gap_graph.snapshot()
     assert snapshot["nodes"]["check:feature_b"]["coverage_gaps"] == ["missing_reliable_dependency"]
     assert snapshot["nodes"]["check:feature_a"]["coverage_gaps"] == []
+
+
+def _make_passing_check(tmp_path: Path, check_id: str = "check:a") -> tuple[dict, str, dict]:
+    project = tmp_path / "project"
+    _write(project / "src/a.txt", "ok_a\n")
+    store = ReceiptStore(tmp_path / "receipts")
+    runner = FixedCheckRunner(project, store)
+    spec = _spec(check_id, inputs=["src/a.txt"], mode="always_pass")
+    receipt = runner.run(spec)
+    return receipt, compute_project_fingerprint(project), store
+
+
+def test_repair_contract_cross_fingerprint_and_incomplete_coverage_never_close(tmp_path: Path) -> None:
+    receipt, fp, _store = _make_passing_check(tmp_path)
+    other_fp = "sha256:" + "1" * 64
+    assert other_fp != fp
+    report = parse_json_report_v3(_valid_report_dict())
+
+    # CE2a: cross-fingerprint receipt with no current input digests is stale.
+    ce2a = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": receipt},
+        project_fingerprint=other_fp,
+        current_input_digests=None,
+        sure_report=report,
+    )
+    assert ce2a["status"] == "open" and ce2a["hand_off_allowed"] is False
+    assert any(
+        item["check_id"] == "check:a"
+        and item["reason"] == "project_fingerprint_mismatch_without_current_input_digest"
+        for item in ce2a["stale_checks"]
+    )
+    assert "project_fingerprint_mismatch:check:a" in ce2a["open_reasons"]
+
+    # CE2b: current input digests exist but omit the required check id.
+    ce2b = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": receipt},
+        project_fingerprint=other_fp,
+        current_input_digests={"check:other": receipt["input_digest"]},
+        sure_report=report,
+    )
+    assert ce2b["status"] == "open" and ce2b["hand_off_allowed"] is False
+    assert any(
+        item["check_id"] == "check:a"
+        and item["reason"] == "project_fingerprint_mismatch_without_current_input_digest"
+        for item in ce2b["stale_checks"]
+    )
+
+    # Cross-fingerprint reuse with matching current input digest and complete coverage is allowed.
+    allowed = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": receipt},
+        project_fingerprint=other_fp,
+        current_input_digests={"check:a": receipt["input_digest"]},
+        sure_report=report,
+    )
+    assert allowed["status"] == "closed" and allowed["hand_off_allowed"] is True
+
+    # Cross-fingerprint receipt with an explicitly incomplete dependency manifest is rejected.
+    no_manifest = deepcopy(receipt)
+    no_manifest.pop("receipt_hash", None)
+    no_manifest["coverage"]["scope"].pop("dependency_manifest_complete", None)
+    ce2c_missing_manifest = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": no_manifest},
+        project_fingerprint=other_fp,
+        current_input_digests={"check:a": no_manifest["input_digest"]},
+        sure_report=report,
+    )
+    assert ce2c_missing_manifest["status"] == "open"
+    assert ce2c_missing_manifest["hand_off_allowed"] is False
+    assert any(
+        gap["kind"] == "incomplete_check_coverage" and gap["check_id"] == "check:a"
+        for gap in ce2c_missing_manifest["coverage_gaps"]
+    )
+
+    # CE2c: inconsistent coverage (is_complete=True with gaps / incomplete manifest)
+    # is rejected by validate_receipt and can never close the contract.
+    inconsistent = deepcopy(receipt)
+    inconsistent.pop("receipt_hash", None)
+    inconsistent["coverage"] = {
+        "is_complete": True,
+        "coverage_gaps": ["missing_reliable_dependency_manifest"],
+        "missing_inputs": [],
+        "scope": {"dependency_manifest_complete": False},
+    }
+    with pytest.raises(ProtocolError) as exc_inconsistent:
+        validate_receipt(inconsistent)
+    assert exc_inconsistent.value.code == ProtocolErrorCode.INVALID_VALUE
+    ce2c = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": inconsistent},
+        project_fingerprint=other_fp,
+        current_input_digests={"check:a": inconsistent["input_digest"]},
+        sure_report=report,
+    )
+    assert ce2c["status"] == "open" and ce2c["hand_off_allowed"] is False
+    assert any(
+        gap["kind"] == "incomplete_check_coverage" and gap["check_id"] == "check:a"
+        for gap in ce2c["coverage_gaps"]
+    )
+
+    # Same-fingerprint incomplete coverage (boolean false OR inconsistent true) stays open.
+    project = tmp_path / "project"
+    store = ReceiptStore(tmp_path / "receipts_b")
+    runner = FixedCheckRunner(project, store)
+    missing_spec = _spec("check:b", inputs=["src/missing.txt"], mode="always_pass")
+    missing_receipt = runner.run(missing_spec)
+    assert missing_receipt["coverage"]["is_complete"] is False
+    missing_contract = evaluate_repair_contract(
+        ["check:b"],
+        {"check:b": missing_receipt},
+        project_fingerprint=fp,
+        current_input_digests={"check:b": missing_receipt["input_digest"]},
+        sure_report=report,
+    )
+    assert missing_contract["status"] == "open"
+    assert any(
+        gap["kind"] == "incomplete_check_coverage" and gap["check_id"] == "check:b"
+        for gap in missing_contract["coverage_gaps"]
+    )
+
+    same_fp_inconsistent = deepcopy(receipt)
+    same_fp_inconsistent.pop("receipt_hash", None)
+    same_fp_inconsistent["coverage"] = {
+        "is_complete": True,
+        "coverage_gaps": ["missing_reliable_dependency_manifest"],
+        "missing_inputs": ["src/a.txt"],
+        "scope": {"dependency_manifest_complete": False},
+    }
+    same_fp_contract = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": same_fp_inconsistent},
+        project_fingerprint=fp,
+        current_input_digests={"check:a": same_fp_inconsistent["input_digest"]},
+        sure_report=report,
+    )
+    assert same_fp_contract["status"] == "open"
+    assert same_fp_contract["hand_off_allowed"] is False
+    assert any(
+        gap["kind"] == "incomplete_check_coverage" and gap["check_id"] == "check:a"
+        for gap in same_fp_contract["coverage_gaps"]
+    )
+
+
+def test_validate_receipt_rejects_tampered_hash_and_non_hex_digests(tmp_path: Path) -> None:
+    receipt, fp, _store = _make_passing_check(tmp_path)
+    report = parse_json_report_v3(_valid_report_dict())
+
+    # CE3: tampered stored receipt (result flipped) fails receipt_hash verification.
+    tampered = deepcopy(receipt)
+    tampered["result"] = "fail"
+    with pytest.raises(ProtocolError) as exc_tampered:
+        validate_receipt(tampered)
+    assert exc_tampered.value.code == ProtocolErrorCode.OBJECT_HASH_MISMATCH
+    with pytest.raises(ProtocolError) as exc_contract:
+        evaluate_repair_contract(
+            ["check:a"],
+            {"check:a": tampered},
+            project_fingerprint=fp,
+            current_input_digests={"check:a": tampered["input_digest"]},
+            sure_report=report,
+        )
+    assert exc_contract.value.code == ProtocolErrorCode.OBJECT_HASH_MISMATCH
+
+    # CE4: non-hex / uppercase digest values are rejected everywhere.
+    for field in ("checker_digest", "input_digest", "artifact_hash", "project_fingerprint", "receipt_hash"):
+        for bad_value in ("sha256:" + "Z" * 64, "sha256:" + "A" * 64, "sha256:" + "0" * 63, "0" * 64):
+            bad = deepcopy(receipt)
+            bad[field] = bad_value
+            with pytest.raises(ProtocolError) as exc_bad:
+                validate_receipt(bad)
+            assert exc_bad.value.code == ProtocolErrorCode.INVALID_VALUE, (field, bad_value)
+
+    # A valid receipt without receipt_hash remains acceptable for validate_receipt.
+    without_hash = deepcopy(receipt)
+    without_hash.pop("receipt_hash")
+    validate_receipt(without_hash)
+
+
+def test_repair_contract_empty_checks_and_sure_blockers(tmp_path: Path) -> None:
+    receipt, fp, _store = _make_passing_check(tmp_path)
+    good_report = parse_json_report_v3(_valid_report_dict())
+
+    # CE1: zero required checks must never auto-close the contract.
+    ce1 = evaluate_repair_contract(
+        [],
+        {},
+        project_fingerprint=fp,
+        current_input_digests={},
+        sure_report=good_report,
+    )
+    assert ce1["status"] == "open" and ce1["hand_off_allowed"] is False
+    assert "no_required_checks" in ce1["open_reasons"]
+
+    # Duplicate and invalid/empty required check ids are rejected explicitly.
+    with pytest.raises(ProtocolError) as exc_dup:
+        evaluate_repair_contract(
+            ["check:a", "check:a"],
+            {"check:a": receipt},
+            project_fingerprint=fp,
+            current_input_digests={"check:a": receipt["input_digest"]},
+        )
+    assert exc_dup.value.code == ProtocolErrorCode.INVALID_VALUE
+    for bad_id in ("", " check:a", "../escape"):
+        with pytest.raises(ProtocolError):
+            evaluate_repair_contract([bad_id], {}, project_fingerprint=fp)
+
+    base_kwargs = dict(
+        project_fingerprint=fp,
+        current_input_digests={"check:a": receipt["input_digest"]},
+    )
+
+    # CE6: could_not_run > 0, blocks_hand_off severity and unexpanded open findings all stay open.
+    ce6_report = parse_json_report_v3(
+        _valid_report_dict(
+            aggregate={"severity": "blocks_hand_off", "headline": "blocked", "is_green": False},
+            ready_for_hand_off=False,
+            findings=[],
+            not_checked=[],
+            totals={"checked": 0, "skipped": 0, "could_not_run": 2, "open_findings": 1},
+        )
+    )
+    ce6 = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": receipt},
+        sure_report=ce6_report,
+        **base_kwargs,
+    )
+    assert ce6["status"] == "open" and ce6["hand_off_allowed"] is False
+    assert "sure_checks_could_not_run" in ce6["open_reasons"]
+    assert "sure_aggregate_blocks_hand_off" in ce6["open_reasons"]
+    assert "sure_unexpanded_open_findings" in ce6["open_reasons"]
+    assert any(
+        gap["kind"] == "sure_checks_could_not_run" and gap["could_not_run"] == 2
+        for gap in ce6["coverage_gaps"]
+    )
+
+    severity_cases = ("must_fix", "must fix", "Must Fix", "blocks_hand_off")
+    for severity in severity_cases:
+        rep = parse_json_report_v3(
+            _valid_report_dict(
+                aggregate={"severity": severity, "headline": "x", "is_green": False},
+            )
+        )
+        contract = evaluate_repair_contract(
+            ["check:a"], {"check:a": receipt}, sure_report=rep, **base_kwargs
+        )
+        assert contract["status"] == "open"
+        assert "sure_aggregate_blocks_hand_off" in contract["open_reasons"]
+
+    for label, overrides, expected_reason in (
+        (
+            "could_not_run",
+            {"totals": {"checked": 0, "skipped": 0, "could_not_run": 1, "open_findings": 0}},
+            "sure_checks_could_not_run",
+        ),
+        (
+            "open_findings",
+            {"totals": {"checked": 0, "skipped": 0, "could_not_run": 0, "open_findings": 2}},
+            "sure_unexpanded_open_findings",
+        ),
+    ):
+        rep = parse_json_report_v3(_valid_report_dict(**overrides))
+        contract = evaluate_repair_contract(
+            ["check:a"], {"check:a": receipt}, sure_report=rep, **base_kwargs
+        )
+        assert contract["status"] == "open", label
+        assert expected_reason in contract["open_reasons"], label
+
+    # CE8: non-clean SURE execution without a parsed report stays open even without schema_abort.
+    ce8 = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": receipt},
+        sure_execution={"execution_status": "domain_not_clean"},
+        sure_report=None,
+        schema_abort=None,
+        **base_kwargs,
+    )
+    assert ce8["status"] == "open" and ce8["hand_off_allowed"] is False
+    assert "missing_sure_report" in ce8["open_reasons"]
+
+    # A clean report with matching execution still closes the contract.
+    closed = evaluate_repair_contract(
+        ["check:a"],
+        {"check:a": receipt},
+        sure_execution={"execution_status": "domain_not_clean"},
+        sure_report=good_report,
+        **base_kwargs,
+    )
+    assert closed["status"] == "closed" and closed["hand_off_allowed"] is True
+
+
+def test_receipt_store_and_runner_reject_unsafe_check_ids(tmp_path: Path) -> None:
+    receipt, fp, store = _make_passing_check(tmp_path)
+    digest = sha256_prefixed(b"artifact-bytes")
+
+    # Valid colon-form check ids keep working.
+    valid_path = store.receipt_path("check:feature_a", receipt["receipt_hash"].split(":", 1)[1])
+    assert store.root.resolve() / "receipts" in valid_path.resolve().parents
+    assert store.for_check("check:feature_a") == []
+    rel = store.write_artifact("check:feature_a", b"artifact-bytes", digest)
+    assert rel == f"artifacts/check:feature_a/{digest.split(':', 1)[1]}.bin"
+    assert (store.root / rel).read_bytes() == b"artifact-bytes"
+
+    unsafe_ids = [
+        "",
+        ".",
+        "..",
+        "../escaped",
+        "../../escaped",
+        "a/b",
+        "a\\b",
+        " check:a",
+        "check:a ",
+        "check\x00a",
+    ]
+    for bad_id in unsafe_ids:
+        with pytest.raises(ProtocolError):
+            store.receipt_path(bad_id, "0" * 64)
+        with pytest.raises(ProtocolError):
+            store.for_check(bad_id)
+        with pytest.raises(ProtocolError):
+            store.write_artifact(bad_id, b"x", digest)
+        bad_receipt = deepcopy(receipt)
+        bad_receipt.pop("receipt_hash", None)
+        bad_receipt["check_id"] = bad_id
+        with pytest.raises(ProtocolError):
+            store.put(bad_receipt)
+        spec = _spec("check:a", inputs=["src/a.txt"], mode="always_pass")
+        spec["check_id"] = bad_id
+        runner = FixedCheckRunner(tmp_path / "project", store)
+        with pytest.raises(ProtocolError):
+            runner.run(spec)
+
+    # CE5: traversal attempt never writes outside the receipts root.
+    escaped_target = tmp_path / "escaped"
+    assert not escaped_target.exists()
+    ce5_receipt = deepcopy(receipt)
+    ce5_receipt.pop("receipt_hash", None)
+    ce5_receipt["check_id"] = "../../escaped"
+    with pytest.raises(ProtocolError) as exc_ce5:
+        store.put(ce5_receipt)
+    assert exc_ce5.value.code in (
+        ProtocolErrorCode.WORKSPACE_PATH_ESCAPE,
+        ProtocolErrorCode.INVALID_VALUE,
+    )
+    assert not escaped_target.exists()
+    assert not (tmp_path / "receipts" / "escaped").exists()

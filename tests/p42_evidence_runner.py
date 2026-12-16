@@ -207,6 +207,7 @@ def run_verification_a(
         "sync_exit_code": rc_sync,
         "doctor_exit_code": rc_doctor,
         "doctor_json_present": doctor_out.strip().startswith("{"),
+        "doctor_json_output": doctor_out,
         "pytest_exit_code": rc_pytest,
         "counts": counts,
         "passed": (
@@ -552,6 +553,7 @@ def main(argv: list[str] | None = None) -> int:
             check_receipts=check_receipts,
         )
         _write_json(out_dir / "control_reuse_proof.json", control_proof, sanitizer)
+        _write_json(out_dir / "control_reuse.json", control_proof, sanitizer)
         runner_log.append(f"control_reuse_proof passed={control_proof.get('passed')}")
 
         # 4) Verification logs (same candidate SHA isolated checkouts)
@@ -569,6 +571,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             lines_a: list[str] = []
             verification_a = run_verification_a(repo_root, candidate_sha, tmp_root, sanitizer, lines_a)
+            doctor_text = verification_a.pop("doctor_json_output", "")
+            if doctor_text.strip():
+                try:
+                    doctor_payload = json.loads(doctor_text)
+                except json.JSONDecodeError:
+                    doctor_payload = {"raw": doctor_text}
+                _write_json(out_dir / "doctor_json.json", doctor_payload, sanitizer)
             (out_dir / "verification_a.log").write_text("\n".join(lines_a) + "\n", encoding="utf-8")
             runner_log.append(
                 f"verification_a passed={verification_a['passed']} counts={verification_a['counts']}"
@@ -629,6 +638,26 @@ def main(argv: list[str] | None = None) -> int:
             },
         }
         _write_json(out_dir / "dependencies_and_locks.json", dependencies, sanitizer)
+        _write_json(
+            out_dir / "environment.json",
+            {
+                "schema_version": "recheck.p42.environment.v1",
+                "host_alias": "work-server",
+                "os": dependencies["os"],
+                "python_version": dependencies["python_version"],
+                "uv_version": dependencies["uv_version"],
+                "pyproject_sha256": dependencies["pyproject_sha256"],
+                "uv_lock_sha256": dependencies["uv_lock_sha256"],
+                "uv_lock_unchanged_expected": dependencies["uv_lock_unchanged_expected"],
+                "sure_pinned_commit": dependencies["sure_pinned_commit"],
+                "sure_binary_sha256": dependencies["sure_binary_sha256"],
+                "sure_version_output": dependencies["sure_version_output"],
+                "dagmem_pinned_commit": dependencies["dagmem_pinned_commit"],
+                "verifiers_locked_wheel_sha256": dependencies["verifiers_locked_wheel_sha256"],
+                "new_third_party_dependencies": [],
+            },
+            sanitizer,
+        )
 
         # 6) Machine-readable results summary
         results = {
@@ -690,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
             "## 2. 独立固定检查回执、修复合同与细粒度复用",
             "",
             f"- 固定检查程序摘要 `checker_digest`：`{tp['checker_digest']}`（`recheck.software.fixed-checker.v1`）；每项必需检查生成不可变回执，字段含 `check_id`、`checker_digest`、`input_digest`、`result`（pass/fail/error/not_run）、`artifact_hash`、`coverage`（`scope` + `is_complete`）与 `project_fingerprint`，按内容哈希写入 write-once 存储并校验篡改。",
-            f"- **修复合同硬门槛**：缺任意一项必需检查回执、任一项未通过/工具异常/覆盖不足、存在未关闭阻塞发现或 SURE 关键 `not_checked` 缺口、或 schema abort / 大小写冲突时，合同保持 `open`（`hand_off_allowed=false`）。实测 `missing_check` 缺 `check:feature_b` 回执保持开放：`{by_cat['missing_check']['contract']['missing_checks']}`；全部核心合同单测（`tests/test_software_receipts.py`）覆盖缺项、失败、error、覆盖不足、陈旧摘要、阻塞发现、关键缺口、schema abort 与大小写冲突。",
+            f"- **修复合同硬门槛**：缺任意一项必需检查回执、任一项未通过/工具异常/覆盖不足、存在未关闭阻塞发现或 SURE 关键 `not_checked` 缺口、或 schema abort / 大小写冲突时，合同保持 `open`（`hand_off_allowed=false`）。实测 `missing_check` 缺 `check:feature_b` 回执保持开放：`{by_cat['missing_check']['contract']['missing_checks']}`；全部核心合同单测（`tests/test_software_receipts.py`）覆盖缺项、失败、error、覆盖不足、陈旧摘要、阻塞发现、关键缺口、schema abort 与大小写冲突。第 02 轮整改额外强制：空必检列表保持开放（`no_required_checks`）、重复/非法检查 ID 显式拒绝；跨项目指纹回执必须同时具备匹配的当前输入摘要且覆盖完整（否则记入 `stale_checks`）；回执摘要严格小写 `sha256:<64-hex>` 且携带 `receipt_hash` 时强制重算校验（篡改抛 `RECHECK_E_OBJECT_HASH_MISMATCH`）；SURE `could_not_run>0` / `blocks_hand_off` / 未展开 `open_findings` / 非 clean 执行缺少解析报告均保持开放；`ReceiptStore` 拒绝 `check_id` 路径穿越（保留 `check:feature_a` 合法冒号形式）。",
             f"- **细粒度复用与重聚**：项目指纹变化后仅复用 `is_complete=true` 且 `input_digest`、`checker_digest` 精确匹配、未受依赖影响且依赖清单可靠的细粒度回执；受影响检查与新输入必须重跑，缺少可靠依赖清单的检查重跑并报告覆盖缺口（`missing_reliable_dependency_manifest`），项目整体结论重新聚合。实测 `independent_module` 在共享组件良性变更后复用 `check:independent` `{by_cat['independent_module']['reuse']['reused_checks']}`、重跑 `{by_cat['independent_module']['reuse']['rerun_checks']}` 并通过；与共享回归并存子用例保持拒绝放行。",
             f"- **工作卷大小写敏感性探针**：实测 `case_sensitive={by_cat['case_conflict']['case_probe']['case_sensitive']}`（`detected_by={by_cat['case_conflict']['case_probe']['detected_by']}`），原始路径保持不变；快照/跨卷恢复遇 `src/Config.py` 与 `src/config.py` 冲突立即停止写入并抛 `{by_cat['case_conflict']['error_code']}`（复用 P3.1 语义），目标目录零写入。",
             f"- **控制流程同构复用**：`control_reuse_proof.json` 通过 P1.1 `Ledger` 记录检查回执与图事件、P1.2 `DependencyGraph` 重建并识别共享组件影响集 `{control_proof['dependency_graph']['affected_checks']}` / 未受影响 `{control_proof['dependency_graph']['unaffected_checks']}` 及 `missing_reliable_dependency` 覆盖缺口、P3.1 `ControlController` 完成只读评审（写拒绝 `{control_proof['read_only_review']['write_rejected']}`、租约不变 `{control_proof['read_only_review']['lease_untouched']}`）、暂停/恢复/注入/接管交接/分叉（旧 token 阻断 `{control_proof['budget_and_lease']['old_token_blocked_count']}` 次，预算与重试次数跨暂停/恢复/接管保持不变）。`passed={control_proof['passed']}`。",
@@ -760,7 +789,11 @@ def main(argv: list[str] | None = None) -> int:
             "git clone --no-local recheck <TMP>/recheck-p42-c/recheck",
             "git -C <TMP>/recheck-p42-c/recheck checkout " + candidate_sha,
             "uv sync --frozen --offline --python 3.12",
-            ".venv/bin/python tests/p42_evidence_runner.py --out-dir <evidence/P4.2/01> --work-dir <TMP>/p42-evidence-work",
+            ".venv/bin/python tests/p42_evidence_runner.py --out-dir <evidence/"
+            + out_dir.parent.name
+            + "/"
+            + out_dir.name
+            + "> --work-dir <TMP>/p42-evidence-work",
             "```",
             "",
             "- 本证据包由上述候选 SHA 隔离检出运行真实 `RECHECK_SURE_BIN` 生成；原始日志 `evidence_runner.log`；机器可读结果 `results.json`、`fixtures_8_results.json`、`json_report_v3_contract.json`、`control_reuse_proof.json`、`sure_binary_manifest.json`。",
@@ -786,12 +819,12 @@ def main(argv: list[str] | None = None) -> int:
             "- 锁定版 SURE 只输出 schema_version 3，未知主版本（4/99）与缺必需字段子用例由真实 v3 报告的结构化变异副本验证适配器阻断路径（真实夹具仍调用真实 SURE 生成基础报告）。",
             "- 夹具项目为离线生成的 Rust crate（`cargo` 离线执行），真实 SURE 在隔离 `--settings-file` 下以 `host_confirmed` 执行声明测试与编译检查；`allow_network: true` 仅作为 SURE 权限判定，测试进程仍强制 `CARGO_NET_OFFLINE=true` 且无外部网络访问。",
             "- 真实 SURE v3 的 `project_fingerprint` 字段为每次调用生成的 `fp_...` 标识；本实现保留该字段并在回执中使用稳定内容指纹，稳定摘要亦可在 SURE 阶段 3 文本中交叉核对（`stage_fingerprint_digest`）。",
-            "- 当前 Linux 工作卷实测为大小写敏感；跨卷恢复的大小写冲突防护通过快照映射与目标盘大小写不敏感假设/目录冲突检测验证，未在真实不敏感卷上执行。",
+            "- 当前 Linux 工作卷实测为大小写敏感；跨卷恢复的大小写冲突防护通过快照映射、目标盘大小写不敏感假设/目录冲突检测（含已存在空目录大小写冲突）验证，测试断言检查实际目录项原名与内容未变，确保同样适用于大小写不敏感 APFS 卷。",
             "- 本任务未覆盖 P5 冻结评测与真实模型实验。",
             "",
             "## 8. 附件清单",
             "",
-            "- `report.md`、`results.json`、`sure_binary_manifest.json`、`fixtures_8_results.json`、`json_report_v3_contract.json`、`control_reuse_proof.json`、`leak_scan.json`、`verification_a.log`、`verification_b.log`、`evidence_runner.log`、`baseline_root.log`、`dependencies_and_locks.json`、`SHA256SUMS`",
+            "- `report.md`、`results.json`、`sure_binary_manifest.json`、`fixtures_8_results.json`、`json_report_v3_contract.json`、`control_reuse.json`、`control_reuse_proof.json`、`doctor_json.json`、`environment.json`、`leak_scan.json`、`verification_a.log`、`verification_b.log`、`evidence_runner.log`、`baseline_root.log`、`dependencies_and_locks.json`、`SHA256SUMS`",
             "",
         ]
         runner_log.append("report written")

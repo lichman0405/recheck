@@ -106,7 +106,7 @@ def safe_apply_snapshot(
     if dest.exists():
         existing_files: list[str] = []
         for path in sorted(dest.rglob("*")):
-            if path.is_file() or path.is_symlink():
+            if path.is_dir() or path.is_file() or path.is_symlink():
                 existing_files.append(path.relative_to(dest).as_posix())
         assert_no_case_conflicts(existing_files + incoming, context=f"{context} destination")
     else:

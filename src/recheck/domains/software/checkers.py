@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -37,6 +38,85 @@ PROJECT_FINGERPRINT_DOMAIN = "recheck.software.project-fingerprint.v1"
 INPUT_DIGEST_DOMAIN = "recheck.software.check-input.v1"
 
 VALID_RESULTS = ("pass", "fail", "error", "not_run")
+
+SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+RECEIPT_DIGEST_FIELDS = ("checker_digest", "input_digest", "artifact_hash", "project_fingerprint")
+
+
+def validate_check_id(check_id: Any) -> str:
+    """Validate that a check_id is a safe single path-segment identifier.
+
+    Colons (e.g. ``check:feature_a``) are permitted; path separators, dot
+    traversal segments, NUL bytes, whitespace padding and empty values are
+    rejected so receipt/artifact stores can never escape their root.
+    """
+    if not isinstance(check_id, str) or not check_id:
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "Check id must be a non-empty string",
+            details={"check_id": check_id},
+        )
+    if check_id != check_id.strip():
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "Check id must not contain leading or trailing whitespace",
+            details={"check_id": check_id},
+        )
+    if "\x00" in check_id:
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "Check id must not contain NUL bytes",
+            details={"check_id": check_id},
+        )
+    if "/" in check_id or "\\" in check_id:
+        raise ProtocolError(
+            ProtocolErrorCode.WORKSPACE_PATH_ESCAPE,
+            "Check id must be a single path segment without separators",
+            details={"check_id": check_id},
+        )
+    if check_id in (".", ".."):
+        raise ProtocolError(
+            ProtocolErrorCode.WORKSPACE_PATH_ESCAPE,
+            "Check id must not be a dot traversal segment",
+            details={"check_id": check_id},
+        )
+    return check_id
+
+
+# Backwards-friendly private alias used by internal call sites and tests.
+_validate_check_id = validate_check_id
+
+
+def _ensure_strictly_inside(base: Path, candidate: Path, *, context: str) -> Path:
+    base_resolved = base.resolve()
+    try:
+        candidate_resolved = candidate.resolve(strict=False)
+    except OSError as exc:
+        raise ProtocolError(
+            ProtocolErrorCode.WORKSPACE_PATH_ESCAPE,
+            f"Cannot resolve {context} path",
+            details={"path": str(candidate)},
+        ) from exc
+    if base_resolved not in candidate_resolved.parents:
+        raise ProtocolError(
+            ProtocolErrorCode.WORKSPACE_PATH_ESCAPE,
+            f"{context} path escapes its store root",
+            details={"path": str(candidate)},
+        )
+    return candidate
+
+
+def _coverage_is_inconsistent(coverage: Any) -> bool:
+    if not isinstance(coverage, Mapping):
+        return False
+    if coverage.get("is_complete") is not True:
+        return False
+    gaps = coverage.get("coverage_gaps")
+    missing = coverage.get("missing_inputs")
+    scope = coverage.get("scope")
+    dep = scope.get("dependency_manifest_complete") if isinstance(scope, Mapping) else None
+    return bool(gaps) or bool(missing) or dep is False
 
 IGNORED_DIRS = frozenset(
     {
@@ -266,20 +346,36 @@ class ReceiptStore:
         (self.root / "artifacts").mkdir(parents=True, exist_ok=True)
 
     def receipt_path(self, check_id: str, receipt_hash_hex: str) -> Path:
-        return self.root / "receipts" / check_id / f"{receipt_hash_hex}.json"
+        validate_check_id(check_id)
+        if not isinstance(receipt_hash_hex, str) or SHA256_HEX_RE.match(receipt_hash_hex) is None:
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "Receipt hash filename must be 64 lowercase hex characters",
+                details={"receipt_hash_hex": receipt_hash_hex},
+            )
+        base = self.root / "receipts"
+        candidate = base / check_id / f"{receipt_hash_hex}.json"
+        return _ensure_strictly_inside(base, candidate, context="receipt")
 
     def put(self, receipt: Mapping[str, Any]) -> dict[str, Any]:
         data = dict(receipt)
-        validate_receipt(data)
         computed = canonical_hash({k: v for k, v in data.items() if k != "receipt_hash"})
         if "receipt_hash" in data:
-            if data["receipt_hash"] != computed:
+            actual_hash = data["receipt_hash"]
+            if not isinstance(actual_hash, str) or SHA256_DIGEST_RE.match(actual_hash) is None:
+                raise ProtocolError(
+                    ProtocolErrorCode.INVALID_VALUE,
+                    "Receipt field 'receipt_hash' must be a lowercase sha256:<64-hex> digest",
+                    details={"field": "receipt_hash"},
+                )
+            if actual_hash != computed:
                 raise ProtocolError(
                     ProtocolErrorCode.SOFTWARE_CHECK_ERROR,
                     f"Receipt hash mismatch for {data.get('check_id')!r}",
-                    details={"expected": computed, "actual": data.get("receipt_hash")},
+                    details={"expected": computed, "actual": actual_hash},
                 )
-        else:
+        validate_receipt(data)
+        if "receipt_hash" not in data:
             data["receipt_hash"] = computed
         hex_part = computed.split(":", 1)[1]
         path = self.receipt_path(str(data["check_id"]), hex_part)
@@ -329,15 +425,26 @@ class ReceiptStore:
         return receipts
 
     def for_check(self, check_id: str) -> list[dict[str, Any]]:
+        validate_check_id(check_id)
         base = self.root / "receipts" / check_id
+        receipts_root = self.root / "receipts"
+        _ensure_strictly_inside(receipts_root, base, context="receipt directory")
         if not base.exists():
             return []
         return [self.load(p) for p in sorted(base.glob("*.json"))]
 
     def write_artifact(self, check_id: str, data: bytes, digest: str) -> str:
+        validate_check_id(check_id)
+        if not isinstance(digest, str) or SHA256_DIGEST_RE.match(digest) is None:
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "Artifact digest must be a lowercase sha256:<64-hex> digest",
+                details={"digest": digest},
+            )
         hex_part = digest.split(":", 1)[1]
         rel = f"artifacts/{check_id}/{hex_part}.bin"
-        path = self.root / rel
+        artifacts_root = self.root / "artifacts"
+        path = _ensure_strictly_inside(artifacts_root, artifacts_root / check_id / f"{hex_part}.bin", context="artifact")
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             if path.read_bytes() != data:
@@ -381,19 +488,80 @@ def validate_receipt(receipt: Mapping[str, Any]) -> None:
             ProtocolErrorCode.INVALID_VALUE,
             f"Invalid receipt result: {receipt['result']!r}",
         )
-    for key in ("checker_digest", "input_digest", "artifact_hash", "project_fingerprint"):
+    validate_check_id(receipt["check_id"])
+    for key in RECEIPT_DIGEST_FIELDS:
         value = receipt[key]
-        if not isinstance(value, str) or not value.startswith("sha256:") or len(value) != 71:
+        if not isinstance(value, str) or SHA256_DIGEST_RE.match(value) is None:
             raise ProtocolError(
                 ProtocolErrorCode.INVALID_VALUE,
-                f"Receipt field {key!r} must be a sha256:<64-hex> digest",
+                f"Receipt field {key!r} must be a lowercase sha256:<64-hex> digest",
                 details={"field": key},
+            )
+    if "receipt_hash" in receipt:
+        receipt_hash = receipt["receipt_hash"]
+        if not isinstance(receipt_hash, str) or SHA256_DIGEST_RE.match(receipt_hash) is None:
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "Receipt field 'receipt_hash' must be a lowercase sha256:<64-hex> digest",
+                details={"field": "receipt_hash"},
+            )
+        computed = canonical_hash({k: v for k, v in receipt.items() if k != "receipt_hash"})
+        if receipt_hash != computed:
+            raise ProtocolError(
+                ProtocolErrorCode.OBJECT_HASH_MISMATCH,
+                "Receipt hash does not match its content",
+                details={"expected": computed, "actual": receipt_hash},
             )
     coverage = receipt["coverage"]
     if not isinstance(coverage, dict) or not isinstance(coverage.get("is_complete"), bool):
         raise ProtocolError(
             ProtocolErrorCode.INVALID_VALUE,
             "Receipt coverage must be an object with boolean is_complete",
+        )
+    coverage_gaps = coverage.get("coverage_gaps", [])
+    if coverage_gaps is None:
+        coverage_gaps = []
+    if not isinstance(coverage_gaps, list):
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "Receipt coverage.coverage_gaps must be a list",
+            details={"field": "coverage.coverage_gaps"},
+        )
+    missing_inputs = coverage.get("missing_inputs", [])
+    if missing_inputs is None:
+        missing_inputs = []
+    if not isinstance(missing_inputs, list):
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "Receipt coverage.missing_inputs must be a list",
+            details={"field": "coverage.missing_inputs"},
+        )
+    scope = coverage.get("scope")
+    if scope is not None and not isinstance(scope, dict):
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "Receipt coverage.scope must be an object",
+            details={"field": "coverage.scope"},
+        )
+    dep_complete = None
+    if isinstance(scope, dict) and "dependency_manifest_complete" in scope:
+        dep_complete = scope.get("dependency_manifest_complete")
+        if not isinstance(dep_complete, bool):
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "Receipt coverage.scope.dependency_manifest_complete must be boolean",
+                details={"field": "coverage.scope.dependency_manifest_complete"},
+            )
+    if coverage["is_complete"] is True and (coverage_gaps or missing_inputs or dep_complete is False):
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "Receipt coverage is marked complete but reports coverage gaps, missing inputs "
+            "or an incomplete dependency manifest",
+            details={
+                "coverage_gaps": list(coverage_gaps),
+                "missing_inputs": list(missing_inputs),
+                "dependency_manifest_complete": dep_complete,
+            },
         )
 
 
@@ -458,12 +626,7 @@ class FixedCheckRunner:
         input_paths: list[str] | None = None,
         coverage_override: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        check_id = str(spec.get("check_id") or "")
-        if not check_id:
-            raise ProtocolError(
-                ProtocolErrorCode.INVALID_VALUE,
-                "Check spec requires a non-empty check_id",
-            )
+        check_id = validate_check_id(spec.get("check_id"))
         declared_inputs = list(spec.get("input_paths", []) or [])
         resolved_input_paths = list(input_paths) if input_paths is not None else declared_inputs
         computed_input_digest, missing_inputs, existing_inputs = compute_input_digest(

@@ -246,8 +246,8 @@ def test_work_volume_case_probe_snapshot_conflict_stops_apply(tmp_path: Path) ->
     with pytest.raises(ProtocolError) as exc_existing:
         safe_apply_snapshot(existing, {"src/config.py": "NEW\n"})
     assert exc_existing.value.code == ProtocolErrorCode.WORKSPACE_CASE_CONFLICT
+    assert sorted(p.name for p in (existing / "src").iterdir()) == ["Config.py"]
     assert (existing / "src" / "Config.py").read_text(encoding="utf-8") == "KEEP = True\n"
-    assert not (existing / "src" / "config.py").exists()
 
     # Non-conflicting restore preserves original paths exactly.
     applied = safe_apply_snapshot(
@@ -266,3 +266,49 @@ def test_work_volume_case_probe_snapshot_conflict_stops_apply(tmp_path: Path) ->
         with pytest.raises(ProtocolError) as exc_manifest:
             snapshot_manifest_with_case_check(project)
         assert exc_manifest.value.code == ProtocolErrorCode.WORKSPACE_CASE_CONFLICT
+
+
+def test_safe_apply_snapshot_existing_directory_case_conflict(tmp_path: Path) -> None:
+    # CE7: an existing empty directory with a case-only conflicting name stops the apply.
+    dest = tmp_path / "empty_dir_conflict"
+    (dest / "Src").mkdir(parents=True)
+    with pytest.raises(ProtocolError) as exc_empty_dir:
+        safe_apply_snapshot(
+            dest,
+            {"src/a.txt": "hello"},
+            source_case_sensitive=True,
+            target_case_sensitive=False,
+        )
+    assert exc_empty_dir.value.code == ProtocolErrorCode.WORKSPACE_CASE_CONFLICT
+    pairs = [set(pair) for pair in exc_empty_dir.value.details["conflicts"]]
+    assert {"Src", "src"} in pairs
+    assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*")) == ["Src"]
+    assert sorted(p.name for p in (dest / "Src").iterdir()) == []
+
+    # Exact same-case existing directory is not a conflict and applies normally.
+    same_case_dest = tmp_path / "same_case_dir"
+    (same_case_dest / "src").mkdir(parents=True)
+    applied = safe_apply_snapshot(
+        same_case_dest,
+        {"src/a.txt": "hello"},
+        source_case_sensitive=True,
+        target_case_sensitive=False,
+    )
+    assert applied["applied_paths"] == ["src/a.txt"]
+    assert applied["original_paths_preserved"] is True
+    assert (same_case_dest / "src" / "a.txt").read_text(encoding="utf-8") == "hello"
+    assert sorted(
+        p.relative_to(same_case_dest).as_posix() for p in same_case_dest.rglob("*")
+    ) == ["src", "src/a.txt"]
+
+    # Existing directory plus a different nested file still detects case conflicts.
+    nested = tmp_path / "nested_dir_conflict"
+    (nested / "Src").mkdir(parents=True)
+    with pytest.raises(ProtocolError) as exc_nested:
+        safe_apply_snapshot(
+            nested,
+            {"src/sub/b.txt": "hello"},
+            target_case_sensitive=False,
+        )
+    assert exc_nested.value.code == ProtocolErrorCode.WORKSPACE_CASE_CONFLICT
+    assert sorted(p.relative_to(nested).as_posix() for p in nested.rglob("*")) == ["Src"]
