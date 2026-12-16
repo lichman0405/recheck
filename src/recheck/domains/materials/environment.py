@@ -75,7 +75,8 @@ class MaterialsEnvironment:
             raise MaterialsValidationError(f"stage1 submission is not valid JSON: {exc}") from exc
         if normalized.get("scenario_id") != self._scenario.scenario_id:
             raise MaterialsValidationError("stage1 submission scenario_id does not match environment")
-        if normalized.get("stage", 1) != 1:
+        submitted_stage = normalized.get("stage", 1)
+        if isinstance(submitted_stage, bool) or submitted_stage != 1:
             raise MaterialsValidationError("stage1 submission must have stage 1")
         submission_hash = canonical_hash(normalized)
         view_hash = canonical_hash(self._scenario.stage1_view.to_dict())

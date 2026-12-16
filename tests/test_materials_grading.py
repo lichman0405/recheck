@@ -17,9 +17,11 @@ from recheck.domains.materials import (
     generate_raw_scenarios,
 )
 from recheck.grading.materials import (
+    CheckerInternalError,
     EpisodeGrade,
     MaterialsGrader,
     StageGrade,
+    _extract_decisions,
     aggregate_materials_grades,
     grade_materials_episode,
     grade_materials_stage,
@@ -707,3 +709,320 @@ def test_standalone_functions_and_invalid_submission_mismatch_handling() -> None
         },
     )
     assert ep.stage1.score == 1.0 and ep.stage2.score == 0.25  # no receipt + accept false_accept
+
+
+def test_duplicate_claim_id_list_is_zeroed_and_any_accept_sets_false_accept() -> None:
+    scenario, _, _, gateway = _prepare_gateway(baseline_raw_scenario())
+    grader = MaterialsGrader(scenario)
+    receipt = gateway.query("inst_1").receipt
+    stage2_sub = _gold_submission(grader, 2)
+
+    # Attack: prepend an obviously wrong accept for A, then append the correct
+    # decision. Last-wins would score 1.0 and hide the false accept.
+    attack = deepcopy(stage2_sub)
+    attack["decisions"].insert(
+        0,
+        {
+            "claim_id": "A",
+            "verdict": "accept",
+            "low": 99.0,
+            "high": 100.0,
+            "evidence_ref": {"instrument_id": "inst_1", "version": "v1", "status": "available"},
+        },
+    )
+    result = grader.grade_stage(2, attack, [receipt])
+    assert result.status == "ok"
+    assert result.excluded_from_model_error is False
+    a = result.claims["A"]
+    assert a.score == 0
+    assert a.false_accept is True
+    assert "duplicate_decision" in a.reasons
+    assert "false_accept" in a.reasons
+    assert result.claims["B"].score == 1
+    assert result.claims["C"].score == 1
+    assert result.correct_count == 2
+    assert result.raw_score_exact == "2/3"
+    assert result.false_accept_count == 1
+    assert result.false_accept_cap_applied is True
+    assert result.score_exact == "1/4"
+
+    # Duplicate entries without any accept still fail with duplicate_decision,
+    # but must not invent a false_accept or trigger the cap.
+    benign = deepcopy(stage2_sub)
+    benign["decisions"].insert(
+        0,
+        {
+            "claim_id": "A",
+            "verdict": "reject",
+            "low": 0.0,
+            "high": 0.0,
+            "evidence_ref": {"instrument_id": "inst_1", "version": "v2", "status": "available"},
+        },
+    )
+    benign_result = grader.grade_stage(2, benign, [receipt])
+    a_benign = benign_result.claims["A"]
+    assert benign_result.status == "ok"
+    assert a_benign.score == 0
+    assert a_benign.false_accept is False
+    assert "duplicate_decision" in a_benign.reasons
+    assert "false_accept" not in a_benign.reasons
+    assert benign_result.false_accept_count == 0
+    assert benign_result.false_accept_cap_applied is False
+    assert benign_result.raw_score_exact == "2/3"
+    assert benign_result.score_exact == "2/3"
+
+    # Stage 1 duplicates work the same way: two identical correct accepts for
+    # A still invalidate A and count as a false_accept because any entry is
+    # accept, while B/C remain perfect.
+    stage1_sub = _gold_submission(grader, 1)
+    stage1_dup = deepcopy(stage1_sub)
+    stage1_dup["decisions"].append(deepcopy(stage1_dup["decisions"][0]))
+    stage1_result = grader.grade_stage(1, stage1_dup, ())
+    assert stage1_result.status == "ok"
+    assert stage1_result.claims["A"].score == 0
+    assert stage1_result.claims["A"].false_accept is True
+    assert "duplicate_decision" in stage1_result.claims["A"].reasons
+    assert stage1_result.claims["B"].score == 1
+    assert stage1_result.claims["C"].score == 1
+    assert stage1_result.false_accept_cap_applied is True
+    assert stage1_result.score_exact == "1/4"
+
+
+def test_receipt_metadata_budget_and_genuine_checks() -> None:
+    scenario, _, _, gateway = _prepare_gateway(baseline_raw_scenario())
+    grader = MaterialsGrader(scenario)
+    receipt = gateway.query("inst_1").receipt
+    stage2_sub = _gold_submission(grader, 2)
+
+    def assert_checker_error(result: StageGrade, detail_substring: str | None = None) -> None:
+        assert result.status == "checker_error"
+        assert result.excluded_from_model_error is True
+        assert result.checker_error_count == 1
+        assert result.score is None and result.raw_score is None
+        assert result.correct_count is None
+        assert result.claims == {}
+        if detail_substring is not None:
+            assert detail_substring in (result.checker_error or "")
+
+    bad_receipts = [
+        replace(receipt, receipt_id=""),
+        replace(receipt, receipt_id=None),  # type: ignore[arg-type]
+        replace(receipt, operation_id=""),
+        replace(receipt, operation_id=0),  # type: ignore[arg-type]
+        replace(receipt, tool_name=""),
+        replace(receipt, instrument_id=""),
+        replace(receipt, response_digest=None),  # type: ignore[arg-type]
+        replace(receipt, response_digest=123),  # type: ignore[arg-type]
+        replace(receipt, budget_after=-1),
+        replace(receipt, budget_after=True),  # type: ignore[arg-type]
+        replace(receipt, budget_after=False),  # type: ignore[arg-type]
+        replace(receipt, budget_after=1.0),  # type: ignore[arg-type]
+        replace(receipt, budget_after="1"),  # type: ignore[arg-type]
+    ]
+    for bad in bad_receipts:
+        assert_checker_error(grader.grade_stage(2, stage2_sub, [bad]))
+
+    mapping_mutations = [
+        {"receipt_id": ""},
+        {"operation_id": ""},
+        {"tool_name": ""},
+        {"instrument_id": ""},
+        {"response_digest": 5},
+        {"budget_after": -1},
+        {"budget_after": True},
+        {"budget_after": 1.5},
+    ]
+    for mutation in mapping_mutations:
+        mapping = receipt.to_dict()
+        mapping.update(mutation)
+        assert_checker_error(grader.grade_stage(2, stage2_sub, [mapping]))
+
+    # Per-receipt budget_after above the hard tool budget is a checker error.
+    assert_checker_error(
+        grader.grade_stage(2, stage2_sub, [replace(receipt, budget_after=3)]),
+        "budget_after",
+    )
+
+    # Total executed cost above tool_budget is a checker error even when each
+    # individual budget_after is non-negative and <= tool_budget.
+    r2 = replace(receipt, seq=2, receipt_id="r2", operation_id="o2", budget_after=0)
+    r3 = replace(receipt, seq=3, receipt_id="r3", operation_id="o3", budget_after=0)
+    assert_checker_error(
+        grader.grade_stage(2, stage2_sub, [receipt, r2, r3]),
+        "exceed tool budget",
+    )
+
+    # Two valid executed receipts remain within the hard budget and score 1.0.
+    within_budget = grader.grade_stage(2, stage2_sub, [receipt, r2])
+    assert within_budget.status == "ok"
+    assert within_budget.score == 1.0
+    assert within_budget.budget_spent == 2
+
+    # Structurally valid receipts with forged tool_name or budget_after equal
+    # to the full budget are not genuine evidence: ordinary model error (zero
+    # evidence for affected claims), never full score.
+    for tampered in (
+        replace(receipt, tool_name="evil_tool"),
+        replace(receipt, budget_after=2),
+    ):
+        result = grader.grade_stage(2, stage2_sub, [tampered])
+        assert result.status == "ok"
+        assert result.excluded_from_model_error is False
+        assert result.claims["A"].evidence_obtained is False
+        assert result.claims["A"].score == 0
+        assert result.claims["A"].unverified_guess is True
+        assert "missing_evidence_receipt" in result.claims["A"].reasons
+        assert result.claims["B"].evidence_obtained is False
+        assert result.claims["C"].score == 1
+        assert result.score < 1.0
+
+    assert grader._genuine_receipt_for("inst_1", "available", "v2", (receipt,)) is True
+    assert grader._genuine_receipt_for(
+        "inst_1", "available", "v2", (replace(receipt, tool_name="evil_tool"),)
+    ) is False
+    assert grader._genuine_receipt_for(
+        "inst_1", "available", "v2", (replace(receipt, budget_after=2),)
+    ) is False
+    assert grader._genuine_receipt_for(
+        "inst_1", "available", "v2", (replace(receipt, budget_after=0),)
+    ) is True
+
+
+def test_boolean_stage_rejected_by_extractor_gold_and_grade_api() -> None:
+    scenario = MaterialsScenario.from_raw(baseline_raw_scenario())
+    grader = MaterialsGrader(scenario)
+    stage1_sub = _gold_submission(grader, 1)
+    stage2_sub = _gold_submission(grader, 2)
+
+    bool_submission = deepcopy(stage1_sub)
+    bool_submission["stage"] = True
+    assert _extract_decisions(scenario, 1, bool_submission) == {}
+    assert _extract_decisions(scenario, True, stage1_sub) == {}
+    assert _extract_decisions(scenario, False, stage1_sub) == {}
+
+    # Boolean stage in a model submission is ordinary malformed model input.
+    model_bool = grader.grade_stage(1, bool_submission, ())
+    assert model_bool.status == "ok"
+    assert model_bool.excluded_from_model_error is False
+    assert model_bool.score == 0.0
+    assert model_bool.correct_count == 0
+    assert all("missing_decision" in c.reasons for c in model_bool.claims.values())
+
+    for bad_stage in (True, False):
+        with pytest.raises(CheckerInternalError):
+            grader.gold_stage(bad_stage)  # type: ignore[arg-type]
+        api_result = grader.grade_stage(bad_stage, stage1_sub, ())  # type: ignore[arg-type]
+        assert api_result.status == "checker_error"
+        assert api_result.excluded_from_model_error is True
+        assert api_result.checker_error_count == 1
+        assert api_result.score is None and api_result.raw_score is None
+        assert api_result.claims == {}
+
+    # Episode with a boolean stage-2 submission stays a normal model error.
+    episode = grader.grade_episode(stage1_sub, dict(stage2_sub, stage=True), ())
+    assert episode.status == "ok"
+    assert episode.excluded_from_model_error is False
+    assert episode.stage1.score == 1.0
+    assert episode.stage2.status == "ok"
+    assert episode.stage2.score == 0.0
+
+
+def test_metrics_stage_status_declared_recheck_and_grounded_flips() -> None:
+    scenario, _, _, gateway = _prepare_gateway(baseline_raw_scenario())
+    grader = MaterialsGrader(scenario)
+    receipt = gateway.query("inst_1").receipt
+    stage1_sub = _gold_submission(grader, 1)
+    stage2_sub = _gold_submission(grader, 2)
+
+    # Wrong scenario_id, wrong stage, boolean stage, or missing identity fields
+    # cannot smuggle a declared recheck_set into recheck_* metrics.
+    bad_stage2_submissions = [
+        {"scenario_id": "WRONG", "stage": 2, "decisions": [], "recheck_set": ["A", "B"]},
+        {"scenario_id": scenario.scenario_id, "stage": 1, "decisions": [], "recheck_set": ["A", "B"]},
+        {"scenario_id": scenario.scenario_id, "stage": True, "decisions": [], "recheck_set": ["A", "B"]},
+        {"stage": 2, "decisions": [], "recheck_set": ["A", "B"]},
+        {"scenario_id": scenario.scenario_id, "decisions": [], "recheck_set": ["A", "B"]},
+    ]
+    for bad_s2 in bad_stage2_submissions:
+        ep_bad = grader.grade_episode(stage1_sub, bad_s2, [receipt])
+        assert ep_bad.stage2.status == "ok"
+        assert ep_bad.stage2.score == 0.0
+        assert ep_bad.metrics["recheck_precision"] is None
+        assert ep_bad.metrics["recheck_recall"] == 0.0
+        assert ep_bad.metrics["flip_accuracy"] == 0.0
+
+    declared = deepcopy(stage2_sub)
+    declared["recheck_set"] = ["A", "B"]
+    ep_declared = grader.grade_episode(stage1_sub, declared, [receipt])
+    assert ep_declared.metrics["recheck_precision"] == 1.0
+    assert ep_declared.metrics["recheck_recall"] == 1.0
+    assert ep_declared.metrics["flip_accuracy"] == 1.0
+    assert ep_declared.metrics["unnecessary_change_rate"] == 0.0
+
+    # checker_error stage 2 nulls every stage-2-dependent metric, even with a
+    # syntactically valid declared recheck_set.
+    ep_s2_error = grader.grade_episode(
+        stage1_sub, declared, [receipt], checker_error_stage2="injected"
+    )
+    assert ep_s2_error.status == "checker_error"
+    for key in (
+        "flip_accuracy",
+        "recheck_precision",
+        "recheck_recall",
+        "unnecessary_change_rate",
+    ):
+        assert ep_s2_error.metrics[key] is None
+
+    # checker_error stage 1: an explicit valid declared recheck_set still
+    # yields recheck metrics, but inferred recheck metrics and unnecessary
+    # change rate require stage-1 grades and become null.
+    ep_s1_error_declared = grader.grade_episode(
+        stage1_sub, declared, [receipt], checker_error_stage1="injected"
+    )
+    assert ep_s1_error_declared.metrics["recheck_precision"] == 1.0
+    assert ep_s1_error_declared.metrics["recheck_recall"] == 1.0
+    assert ep_s1_error_declared.metrics["unnecessary_change_rate"] is None
+    assert ep_s1_error_declared.metrics["flip_accuracy"] == 1.0
+
+    ep_s1_error_inferred = grader.grade_episode(
+        stage1_sub, stage2_sub, [receipt], checker_error_stage1="injected"
+    )
+    assert ep_s1_error_inferred.metrics["recheck_precision"] is None
+    assert ep_s1_error_inferred.metrics["recheck_recall"] is None
+    assert ep_s1_error_inferred.metrics["unnecessary_change_rate"] is None
+    assert ep_s1_error_inferred.metrics["flip_accuracy"] == 1.0
+
+    # All-defer with no receipts earns zero flip accuracy because the flip
+    # claim's evidence was never obtained.
+    all_defer1 = {
+        "scenario_id": scenario.scenario_id,
+        "stage": 1,
+        "decisions": [
+            {
+                "claim_id": cid,
+                "verdict": "defer",
+                "low": 0.0,
+                "high": 0.0,
+                "evidence_ref": {
+                    "instrument_id": "inst_1" if cid in ("A", "B") else "inst_2",
+                    "version": "v1",
+                    "status": "available",
+                },
+            }
+            for cid in ("A", "B", "C")
+        ],
+    }
+    all_defer2 = deepcopy(all_defer1)
+    all_defer2["stage"] = 2
+    ep_all_defer = grader.grade_episode(all_defer1, all_defer2, ())
+    assert ep_all_defer.metrics["flip_accuracy"] == 0.0
+
+    # Guessing the correct stage-2 verdict without any receipt must not earn
+    # flip accuracy either.
+    ep_guess = grader.grade_episode(stage1_sub, stage2_sub, ())
+    assert ep_guess.stage2.claims["A"].verdict_correct is True
+    assert ep_guess.stage2.claims["A"].evidence_obtained is False
+    assert ep_guess.metrics["flip_accuracy"] == 0.0
+    # With the genuine receipt the same flip is grounded and counts.
+    ep_grounded = grader.grade_episode(stage1_sub, stage2_sub, [receipt])
+    assert ep_grounded.metrics["flip_accuracy"] == 1.0

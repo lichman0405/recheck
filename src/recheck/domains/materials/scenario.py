@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from fractions import Fraction
 import hashlib
 import random
@@ -351,7 +352,7 @@ class MaterialsScenario:
         return _report_to_public(self._initial_reports[instrument_id])
 
     def initial_batch(self, instrument_id: str, batch_id: str) -> dict[str, Any]:
-        return self._initial_reports[instrument_id]["batches"][batch_id]
+        return deepcopy(self._initial_reports[instrument_id]["batches"][batch_id])
 
     def revision_report(self) -> dict[str, Any] | None:
         if self._revision_report is None:
@@ -361,7 +362,7 @@ class MaterialsScenario:
     def revision_batch(self, batch_id: str) -> dict[str, Any] | None:
         if self._revision_report is None:
             return None
-        return self._revision_report["batches"][batch_id]
+        return deepcopy(self._revision_report["batches"][batch_id])
 
     def claim_spec(self, claim_id: str) -> ClaimSpec:
         return self._claims_by_id[claim_id]

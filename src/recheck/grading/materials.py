@@ -274,6 +274,16 @@ def _coerce_receipt(item: Any) -> ToolReceipt:
             raise CheckerInternalError(f"malformed receipt mapping: {exc}") from exc
     else:
         raise CheckerInternalError(f"invalid receipt object type {type(item).__name__}")
+    for field_name in ("receipt_id", "operation_id", "tool_name", "instrument_id"):
+        value = getattr(receipt, field_name)
+        if not isinstance(value, str) or not value:
+            raise CheckerInternalError(f"receipt {field_name} must be a non-empty string")
+    if not isinstance(receipt.response_digest, str):
+        raise CheckerInternalError("receipt response_digest must be a string")
+    if isinstance(receipt.budget_after, bool) or not isinstance(receipt.budget_after, int):
+        raise CheckerInternalError("receipt budget_after must be a non-negative integer")
+    if receipt.budget_after < 0:
+        raise CheckerInternalError("receipt budget_after must be a non-negative integer")
     if isinstance(receipt.stage, bool) or not isinstance(receipt.stage, int):
         raise CheckerInternalError("receipt stage must be an integer")
     if isinstance(receipt.seq, bool) or not isinstance(receipt.seq, int):
@@ -297,25 +307,57 @@ def _coerce_receipts(receipts: Any) -> tuple[ToolReceipt, ...]:
     return tuple(_coerce_receipt(item) for item in receipts)
 
 
-def _extract_decisions(scenario: MaterialsScenario, stage: int, submission: Any) -> dict[str, Mapping[str, Any]]:
-    if not isinstance(submission, Mapping):
-        return {}
+@dataclass(frozen=True)
+class _DecisionExtraction:
+    decisions: dict[str, Mapping[str, Any]]
+    duplicates: dict[str, tuple[Mapping[str, Any], ...]]
+
+
+def _extract_decision_entries(
+    scenario: MaterialsScenario, stage: int, submission: Any
+) -> _DecisionExtraction:
+    empty = _DecisionExtraction({}, {})
+    if isinstance(stage, bool) or not isinstance(submission, Mapping):
+        return empty
     if "scenario_id" in submission and submission.get("scenario_id") != scenario.scenario_id:
-        return {}
-    if "stage" in submission and submission.get("stage") != stage:
-        return {}
+        return empty
+    if "stage" in submission:
+        submitted_stage = submission.get("stage")
+        if isinstance(submitted_stage, bool) or submitted_stage != stage:
+            return empty
     raw = submission.get("decisions")
     decisions: dict[str, Mapping[str, Any]] = {}
+    duplicates: dict[str, tuple[Mapping[str, Any], ...]] = {}
     if isinstance(raw, list):
+        grouped: dict[str, list[Mapping[str, Any]]] = {}
         for item in raw:
             if isinstance(item, Mapping) and isinstance(item.get("claim_id"), str):
-                decisions[item["claim_id"]] = item
+                grouped.setdefault(item["claim_id"], []).append(item)
+        for claim_id, items in grouped.items():
+            decisions[claim_id] = items[-1]
+            if len(items) >= 2:
+                duplicates[claim_id] = tuple(items)
     elif isinstance(raw, Mapping):
         for key, item in raw.items():
             if isinstance(key, str) and isinstance(item, Mapping):
                 if "claim_id" not in item or item.get("claim_id") == key:
                     decisions[key] = item
-    return decisions
+    return _DecisionExtraction(decisions, duplicates)
+
+
+def _extract_decisions(scenario: MaterialsScenario, stage: int, submission: Any) -> dict[str, Mapping[str, Any]]:
+    return _extract_decision_entries(scenario, stage, submission).decisions
+
+
+def _submission_matches_stage(scenario: MaterialsScenario, stage: int, submission: Any) -> bool:
+    if not isinstance(submission, Mapping):
+        return False
+    if submission.get("scenario_id") != scenario.scenario_id:
+        return False
+    submitted_stage = submission.get("stage")
+    if isinstance(submitted_stage, bool) or submitted_stage != stage:
+        return False
+    return True
 
 
 def _decision_signature(decision: Mapping[str, Any] | None) -> Any:
@@ -459,7 +501,7 @@ class MaterialsGrader:
         }
 
     def _gold_stage_internal(self, stage: int) -> dict[str, dict[str, Any]]:
-        if stage not in (1, 2):
+        if isinstance(stage, bool) or stage not in (1, 2):
             raise CheckerInternalError("stage must be 1 or 2")
         return {claim.claim_id: self._gold_entry(claim.claim_id, stage) for claim in self.scenario.claims}
 
@@ -507,11 +549,16 @@ class MaterialsGrader:
             cap = _cap_to_fraction(
                 self.false_accept_cap if false_accept_cap is _DEFAULT_CAP else false_accept_cap
             )
-            if stage not in (1, 2):
+            if isinstance(stage, bool) or stage not in (1, 2):
                 raise CheckerInternalError("stage must be 1 or 2")
             receipt_tuple = _coerce_receipts(receipts)
+            for receipt in receipt_tuple:
+                if receipt.budget_after > self.scenario.tool_budget:
+                    raise CheckerInternalError("receipt budget_after exceeds tool budget")
+            tool_calls, budget_spent, redundant = _receipt_metrics(self.scenario, receipt_tuple)
+            if budget_spent > self.scenario.tool_budget:
+                raise CheckerInternalError("executed receipts exceed tool budget")
             if checker_error is not None:
-                tool_calls, budget_spent, redundant = _receipt_metrics(self.scenario, receipt_tuple)
                 return self._checker_error_result(
                     stage, str(checker_error), cap, tool_calls, budget_spent, redundant
                 )
@@ -565,13 +612,19 @@ class MaterialsGrader:
         cap: Fraction | None,
     ) -> StageGrade:
         gold_stage = self._gold_stage_internal(stage)
-        decisions = _extract_decisions(self.scenario, stage, submission)
+        extraction = _extract_decision_entries(self.scenario, stage, submission)
+        decisions = extraction.decisions
         claim_grades: dict[str, ClaimGrade] = {}
         for claim in self.scenario.claims:
             gold = gold_stage[claim.claim_id]
             decision = decisions.get(claim.claim_id)
             claim_grades[claim.claim_id] = self._grade_claim(
-                stage, claim, gold, decision, receipts
+                stage,
+                claim,
+                gold,
+                decision,
+                receipts,
+                duplicate_entries=extraction.duplicates.get(claim.claim_id, ()),
             )
         correct_count = sum(item.score for item in claim_grades.values())
         total_claims = len(self.scenario.claims)
@@ -617,6 +670,7 @@ class MaterialsGrader:
         for receipt in receipts:
             if (
                 receipt.stage == 2
+                and receipt.tool_name == "fetch_instrument_report"
                 and receipt.instrument_id == instrument_id
                 and receipt.status == expected_tool_status
                 and receipt.status == expected_payload["status"]
@@ -625,6 +679,7 @@ class MaterialsGrader:
                 and list(receipt.applicable_batches) == expected_batches
                 and receipt.response_digest == expected_digest
                 and receipt.cost == 1
+                and 0 <= receipt.budget_after < self.scenario.tool_budget
             ):
                 return True
         return False
@@ -636,6 +691,8 @@ class MaterialsGrader:
         gold: dict[str, Any],
         decision: Mapping[str, Any] | None,
         receipts: tuple[ToolReceipt, ...],
+        *,
+        duplicate_entries: tuple[Mapping[str, Any], ...] = (),
     ) -> ClaimGrade:
         evidence_gold = gold["evidence"]
         required_source = evidence_gold["source"]
@@ -734,7 +791,15 @@ class MaterialsGrader:
 
         all_correct = verdict_correct and interval_correct and evidence_correct and evidence_obtained
         score = 1 if all_correct else 0
-        false_accept = submitted_verdict == "accept" and score == 0
+        if duplicate_entries:
+            score = 0
+            reasons.append("duplicate_decision")
+            false_accept = any(
+                isinstance(entry, Mapping) and entry.get("verdict") == "accept"
+                for entry in duplicate_entries
+            )
+        else:
+            false_accept = submitted_verdict == "accept" and score == 0
         if false_accept:
             reasons.append("false_accept")
         return ClaimGrade(
@@ -827,33 +892,45 @@ class MaterialsGrader:
         gold_flip = set(sets["flip_set"])
         gold_unaffected = set(sets["unaffected_set"])
 
-        # Model recheck set: explicit list on stage-2 submission if valid, else
-        # claims whose stage-2 decision differs from stage 1.
-        model_recheck: set[str]
+        # Model recheck set: an explicit list on stage-2 is honored only when
+        # that submission matches this scenario and stage == 2 (never bool);
+        # otherwise infer from claims whose stage-2 decision differs from
+        # stage 1, which requires both stages to have graded successfully.
         declared = None
-        if isinstance(stage2_submission, Mapping):
+        if _submission_matches_stage(self.scenario, 2, stage2_submission):
             declared = stage2_submission.get("recheck_set")
-        if isinstance(declared, list) and all(isinstance(x, str) for x in declared):
-            model_recheck = set(declared)
-        else:
-            model_recheck = set()
-            for claim in self.scenario.claims:
-                sig1 = _decision_signature(stage1_decisions.get(claim.claim_id))
-                sig2 = _decision_signature(stage2_decisions.get(claim.claim_id))
-                if stage2_decisions.get(claim.claim_id) is not None and sig1 != sig2:
-                    model_recheck.add(claim.claim_id)
-
-        inter = model_recheck & gold_recheck
-        recheck_precision = len(inter) / len(model_recheck) if model_recheck else None
-        recheck_recall = len(inter) / len(gold_recheck) if gold_recheck else None
+        explicit_declared = isinstance(declared, list) and all(isinstance(x, str) for x in declared)
+        recheck_precision: float | None = None
+        recheck_recall: float | None = None
+        if stage2_grade.status == "ok":
+            model_recheck: set[str] | None
+            if explicit_declared and isinstance(declared, list):
+                model_recheck = set(declared)
+            elif stage1_grade.status == "ok":
+                model_recheck = set()
+                for claim in self.scenario.claims:
+                    sig1 = _decision_signature(stage1_decisions.get(claim.claim_id))
+                    sig2 = _decision_signature(stage2_decisions.get(claim.claim_id))
+                    if stage2_decisions.get(claim.claim_id) is not None and sig1 != sig2:
+                        model_recheck.add(claim.claim_id)
+            else:
+                model_recheck = None
+            if model_recheck is not None:
+                inter = model_recheck & gold_recheck
+                recheck_precision = len(inter) / len(model_recheck) if model_recheck else None
+                recheck_recall = len(inter) / len(gold_recheck) if gold_recheck else None
 
         gold_stage1 = self.gold_stage(1)
         gold_stage2 = self.gold_stage(2)
-        if gold_flip:
+        if stage2_grade.status == "ok" and gold_flip:
             flips_correct = 0
             for claim_id in gold_flip:
-                decision = stage2_decisions.get(claim_id)
-                if decision is not None and decision.get("verdict") == gold_stage2[claim_id]["verdict"]:
+                claim_grade = stage2_grade.claims.get(claim_id)
+                if (
+                    claim_grade is not None
+                    and claim_grade.verdict_correct
+                    and claim_grade.evidence_obtained
+                ):
                     flips_correct += 1
             flip_accuracy: float | None = flips_correct / len(gold_flip)
         else:
@@ -864,7 +941,7 @@ class MaterialsGrader:
         false_accept_total = sum(g.false_accept_count for g in ok_stages)
         false_accept_rate = false_accept_total / graded_decisions if graded_decisions else None
 
-        if gold_unaffected:
+        if stage1_grade.status == "ok" and stage2_grade.status == "ok" and gold_unaffected:
             changed = 0
             for claim_id in gold_unaffected:
                 sig1 = _decision_signature(stage1_decisions.get(claim_id))

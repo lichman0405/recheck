@@ -393,25 +393,51 @@ def _num_or_none(v: Any) -> Fraction | None:
     return None
 
 
-def _extract_decisions(norm: dict[str, Any], stage: int, submission: Any) -> dict[str, dict[str, Any]]:
-    if not isinstance(submission, dict):
-        return {}
+def _extract_decision_entries(
+    norm: dict[str, Any], stage: int, submission: Any
+) -> tuple[dict[str, dict[str, Any]], dict[str, tuple[dict[str, Any], ...]]]:
+    empty: tuple[dict[str, dict[str, Any]], dict[str, tuple[dict[str, Any], ...]]] = ({}, {})
+    if isinstance(stage, bool) or not isinstance(submission, dict):
+        return empty
     if "scenario_id" in submission and submission.get("scenario_id") != norm["scenario_id"]:
-        return {}
-    if "stage" in submission and submission.get("stage") != stage:
-        return {}
+        return empty
+    if "stage" in submission:
+        submitted_stage = submission.get("stage")
+        if isinstance(submitted_stage, bool) or submitted_stage != stage:
+            return empty
     raw = submission.get("decisions")
     out: dict[str, dict[str, Any]] = {}
+    duplicates: dict[str, tuple[dict[str, Any], ...]] = {}
     if isinstance(raw, list):
+        grouped: dict[str, list[dict[str, Any]]] = {}
         for item in raw:
             if isinstance(item, dict) and isinstance(item.get("claim_id"), str):
-                out[item["claim_id"]] = item
+                grouped.setdefault(item["claim_id"], []).append(item)
+        for claim_id, items in grouped.items():
+            out[claim_id] = items[-1]
+            if len(items) >= 2:
+                duplicates[claim_id] = tuple(items)
     elif isinstance(raw, dict):
         for key, item in raw.items():
             if isinstance(key, str) and isinstance(item, dict):
                 if "claim_id" not in item or item.get("claim_id") == key:
                     out[key] = item
-    return out
+    return out, duplicates
+
+
+def _extract_decisions(norm: dict[str, Any], stage: int, submission: Any) -> dict[str, dict[str, Any]]:
+    return _extract_decision_entries(norm, stage, submission)[0]
+
+
+def _submission_matches_stage(norm: dict[str, Any], stage: int, submission: Any) -> bool:
+    if not isinstance(submission, dict):
+        return False
+    if submission.get("scenario_id") != norm["scenario_id"]:
+        return False
+    submitted_stage = submission.get("stage")
+    if isinstance(submitted_stage, bool) or submitted_stage != stage:
+        return False
+    return True
 
 
 def _receipt_metrics(norm: dict[str, Any], receipts: list[dict[str, Any]]) -> tuple[int, int, int]:
@@ -454,6 +480,7 @@ def _genuine(norm: dict[str, Any], receipt: dict[str, Any], instrument: str, sta
     expected_status = "ok" if status == "available" else "unavailable"
     return (
         receipt["stage"] == 2
+        and receipt["tool_name"] == "fetch_instrument_report"
         and receipt["instrument_id"] == instrument
         and receipt["status"] == expected_status
         and receipt["status"] == payload["status"]
@@ -462,7 +489,60 @@ def _genuine(norm: dict[str, Any], receipt: dict[str, Any], instrument: str, sta
         and list(receipt["applicable_batches"]) == list(payload["applicable_batches"])
         and receipt["response_digest"] == digest_of(payload)
         and receipt["cost"] == 1
+        and 0 <= receipt["budget_after"] < norm["tool_budget"]
     )
+
+
+def _normalize_receipts(
+    norm: dict[str, Any], receipts: Any
+) -> tuple[list[dict[str, Any]], int, int, int]:
+    if receipts is None:
+        rec_list: list[dict[str, Any]] = []
+    elif isinstance(receipts, (str, bytes, dict)):
+        raise ValueError("receipts must be a sequence of receipts")
+    else:
+        try:
+            raw_items = list(receipts)
+        except TypeError as exc:
+            raise ValueError("receipts must be a sequence") from exc
+        rec_list = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                raise ValueError(f"invalid receipt object type {type(item).__name__}")
+            rec_list.append(dict(item))
+    required = {
+        "receipt_id", "operation_id", "stage", "seq", "tool_name", "instrument_id",
+        "status", "version", "applicable_batches", "response_digest", "cost", "budget_after",
+    }
+    for r in rec_list:
+        if not required.issubset(r.keys()):
+            raise ValueError("receipt missing required fields")
+        batches = r["applicable_batches"]
+        if isinstance(batches, (str, bytes)) or not isinstance(batches, (list, tuple)):
+            raise ValueError("receipt applicable_batches must be a sequence")
+        for field_name in ("receipt_id", "operation_id", "tool_name", "instrument_id"):
+            value = r[field_name]
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"receipt {field_name} must be a non-empty string")
+        if not isinstance(r["response_digest"], str):
+            raise ValueError("receipt response_digest must be a string")
+        if isinstance(r["budget_after"], bool) or not isinstance(r["budget_after"], int) or r["budget_after"] < 0:
+            raise ValueError("receipt budget_after must be a non-negative integer")
+        if isinstance(r["stage"], bool) or not isinstance(r["stage"], int):
+            raise ValueError("receipt stage must be an integer")
+        if isinstance(r["seq"], bool) or not isinstance(r["seq"], int):
+            raise ValueError("receipt seq must be an integer")
+        if isinstance(r["cost"], bool) or not isinstance(r["cost"], int) or r["cost"] < 0:
+            raise ValueError("receipt cost must be a non-negative integer")
+        if r["status"] not in ("ok", "unavailable", "checker_error", "budget_exceeded"):
+            raise ValueError(f"unknown receipt status {r['status']!r}")
+    for r in rec_list:
+        if r["budget_after"] > norm["tool_budget"]:
+            raise ValueError("receipt budget_after exceeds tool budget")
+    calls, spent, redundant = _receipt_metrics(norm, rec_list)
+    if spent > norm["tool_budget"]:
+        raise ValueError("executed receipts exceed tool budget")
+    return rec_list, calls, spent, redundant
 
 
 def grade_stage(
@@ -476,23 +556,13 @@ def grade_stage(
 ) -> dict[str, Any]:
     gi = gold_internal(raw)
     norm = gi["norm"]
-    cap = _cap_fraction(false_accept_cap)
-    if receipts is None:
-        rec_list: list[dict[str, Any]] = []
-    elif isinstance(receipts, dict):
-        rec_list = [dict(receipts)]
-    else:
-        rec_list = [dict(r) for r in receipts]
-    for r in rec_list:
-        required = {
-            "receipt_id", "operation_id", "stage", "seq", "tool_name", "instrument_id",
-            "status", "version", "applicable_batches", "response_digest", "cost", "budget_after",
-        }
-        if not required.issubset(r.keys()):
-            return _checker_result(norm, stage, "receipt missing required fields", cap, 0, 0, 0)
-        if r["status"] not in ("ok", "unavailable", "checker_error", "budget_exceeded"):
-            return _checker_result(norm, stage, "unknown receipt status", cap, 0, 0, 0)
-    calls, spent, redundant = _receipt_metrics(norm, rec_list)
+    try:
+        cap = _cap_fraction(false_accept_cap)
+        if isinstance(stage, bool) or stage not in (1, 2):
+            raise ValueError("stage must be 1 or 2")
+        rec_list, calls, spent, redundant = _normalize_receipts(norm, receipts)
+    except ValueError as exc:
+        return _checker_result(norm, stage, str(exc), None, 0, 0, 0)
     if checker_error is not None:
         return _checker_result(norm, stage, str(checker_error), cap, calls, spent, redundant)
     for r in rec_list:
@@ -508,12 +578,13 @@ def grade_stage(
             )
 
     gold = gi["internal"][str(stage)]
-    decisions = _extract_decisions(norm, stage, submission)
+    decisions, duplicate_map = _extract_decision_entries(norm, stage, submission)
     claim_results: dict[str, dict[str, Any]] = {}
     for claim in norm["claims"]:
         cid = claim["claim_id"]
         entry = gold[cid]
         decision = decisions.get(cid)
+        duplicate_entries = duplicate_map.get(cid, ())
         evidence_gold = entry["evidence"]
         required_source = evidence_gold["source"]
         required_status = evidence_gold["status"]
@@ -606,7 +677,15 @@ def grade_stage(
             reasons.append("unverified_guess")
         all_ok = verdict_ok and interval_ok and evidence_ok and obtained
         score = 1 if all_ok else 0
-        false_accept = sv == "accept" and score == 0
+        if duplicate_entries:
+            score = 0
+            reasons.append("duplicate_decision")
+            false_accept = any(
+                isinstance(entry_item, dict) and entry_item.get("verdict") == "accept"
+                for entry_item in duplicate_entries
+            )
+        else:
+            false_accept = sv == "accept" and score == 0
         if false_accept:
             reasons.append("false_accept")
         claim_results[cid] = {
@@ -725,26 +804,38 @@ def grade_episode(
     gold_flip = set(sets["flip_set"])
     gold_unaffected = set(sets["unaffected_set"])
 
-    declared = stage2_submission.get("recheck_set") if isinstance(stage2_submission, dict) else None
-    if isinstance(declared, list) and all(isinstance(x, str) for x in declared):
-        model_recheck = set(declared)
-    else:
-        model_recheck = set()
-        for claim in norm["claims"]:
-            cid = claim["claim_id"]
-            if d2.get(cid) is not None and _decision_sig(d1.get(cid)) != _decision_sig(d2.get(cid)):
-                model_recheck.add(cid)
-    inter = model_recheck & gold_recheck
-    precision = len(inter) / len(model_recheck) if model_recheck else None
-    recall = len(inter) / len(gold_recheck) if gold_recheck else None
+    declared = (
+        stage2_submission.get("recheck_set")
+        if _submission_matches_stage(norm, 2, stage2_submission)
+        else None
+    )
+    explicit_declared = isinstance(declared, list) and all(isinstance(x, str) for x in declared)
+    precision: float | None = None
+    recall: float | None = None
+    if s2["status"] == "ok":
+        model_recheck: set[str] | None
+        if explicit_declared and isinstance(declared, list):
+            model_recheck = set(declared)
+        elif s1["status"] == "ok":
+            model_recheck = set()
+            for claim in norm["claims"]:
+                cid = claim["claim_id"]
+                if d2.get(cid) is not None and _decision_sig(d1.get(cid)) != _decision_sig(d2.get(cid)):
+                    model_recheck.add(cid)
+        else:
+            model_recheck = None
+        if model_recheck is not None:
+            inter = model_recheck & gold_recheck
+            precision = len(inter) / len(model_recheck) if model_recheck else None
+            recall = len(inter) / len(gold_recheck) if gold_recheck else None
 
     g1 = gi["internal"]["1"]
     g2 = gi["internal"]["2"]
-    if gold_flip:
+    if s2["status"] == "ok" and gold_flip:
         ok_flips = 0
         for cid in gold_flip:
-            dec = d2.get(cid)
-            if isinstance(dec, dict) and dec.get("verdict") == g2[cid]["verdict"]:
+            cg = s2["claims"].get(cid)
+            if cg is not None and cg["verdict_correct"] and cg["evidence_obtained"]:
                 ok_flips += 1
         flip_accuracy = ok_flips / len(gold_flip)
     else:
@@ -754,7 +845,7 @@ def grade_episode(
     denom = len(ok_stages) * len(norm["claims"])
     false_accept_rate = (sum(g["false_accept_count"] for g in ok_stages) / denom) if denom else None
 
-    if gold_unaffected:
+    if s1["status"] == "ok" and s2["status"] == "ok" and gold_unaffected:
         changed = sum(
             1 for cid in gold_unaffected if _decision_sig(d1.get(cid)) != _decision_sig(d2.get(cid))
         )

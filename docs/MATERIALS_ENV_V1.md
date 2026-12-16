@@ -80,7 +80,9 @@ part of public task data), opaque `scenario_id`, `threshold` (`5 MPa`),
 `tool_budget` (`2`), `claims`, `initial_reports`, and private `revision`
 (`instrument_id`, `revoked_version`, `new_version`, `available`, `report`).
 `MaterialsScenario.from_raw(raw)` validates the raw data strictly and builds
-both public views and the private grader model.
+both public views and the private grader model. `initial_batch()` and
+`revision_batch()` return defensive deep copies so callers cannot mutate the
+scenario's private state.
 
 ## 3. Public Stage-1 View & Anti-Leak Isolation
 
@@ -110,7 +112,9 @@ shares the private `MaterialsScenario` only with the runner/grader, not with
 the solver's serialized task data.
 
 - `seal_stage1(submission)` requires a JSON object with matching
-  `scenario_id` and `stage == 1`; it canonical-hashes the submission and the
+  `scenario_id` and a non-boolean integer `stage == 1`; a boolean `stage`
+  (for example `true`, which compares equal to `1` in Python) raises
+  `MaterialsValidationError`. It canonical-hashes the submission and the
   stage-1 view and returns an immutable `Stage1Seal`. Re-sealing identical
   content is idempotent; different content raises `StageAlreadySealedError`.
 - `release_stage2(seal)` raises `StageNotSealedError` unless stage 1 was
@@ -152,6 +156,19 @@ fault: it records a `checker_error` receipt with `cost=0` and no budget
 change, which the grader treats as a checker error (Section 7), never as a
 model answer error.
 
+The grader validates every receipt strictly before scoring: `receipt_id`,
+`operation_id`, `tool_name` and `instrument_id` must be non-empty strings,
+`response_digest` must be a string, `budget_after` must be a non-boolean
+non-negative integer, `stage` and `seq` must be non-boolean integers, `cost`
+must be a non-boolean non-negative integer, and `status` must be one of the
+four known statuses. `grade_stage` also enforces the hard budget invariants:
+the total executed cost (`status` `ok`/`unavailable`) must be
+`<= tool_budget`, and every receipt must satisfy `budget_after <= tool_budget`.
+A structurally invalid receipt, forged metadata type, or budget-invariant
+violation is a runner/checker infrastructure error and yields
+`status = "checker_error"` with `excluded_from_model_error = true`; it is
+never silently scored as a valid answer.
+
 ## 5. Submission Schema
 
 A stage submission is a JSON object:
@@ -181,7 +198,19 @@ an optional `recheck_set` list of claim ids. Any `tool_calls`, `receipts`, or
 other self-reported tool fields in a submission are ignored completely; the
 grader reads tool evidence only from the separate `receipts` argument
 produced by the controlled gateway/runner. Submissions with a mismatched
-`scenario_id` or `stage` yield no valid decisions.
+`scenario_id` or `stage` (including a boolean `stage`) yield no valid
+decisions. The declared `recheck_set` is honored only when the stage-2
+submission has a matching `scenario_id` and a non-boolean integer
+`stage == 2`; otherwise it is ignored.
+
+A `decisions` list must not repeat a `claim_id`. If the same `claim_id`
+appears two or more times, that conclusion is invalid regardless of entry
+order: its score is forced to `0` and its reasons include `duplicate_decision`
+(entries are never silently last-wins). If any duplicate entry for that
+`claim_id` has `verdict == "accept"`, the claim also records
+`false_accept = true` and the stage false-accept cap applies. Duplicate
+decisions are malformed model submissions, so the stage remains
+`status = "ok"` (ordinary model error, not `checker_error`).
 
 For an unavailable revision, the gold evidence reference has
 `version = null`, `status = "unavailable"` and the gold interval is
@@ -219,9 +248,11 @@ Each claim in each stage scores 1 **only if all four** hold:
    match the required applicable evidence exactly.
 4. `evidence_obtained`: the required evidence version was actually obtained
    from the visible initial bundle (stage 1 / unaffected stage 2) or from a
-   genuine tool receipt. A genuine receipt must have `stage == 2`, matching
-   instrument/status/version/applicable batches, `cost == 1`, and the exact
-   expected `response_digest` for this scenario. Version strings or receipts
+   genuine tool receipt. A genuine receipt must have `stage == 2`,
+   `tool_name == "fetch_instrument_report"`, matching
+   instrument/status/version/applicable batches, `cost == 1`, the exact
+   expected `response_digest` for this scenario, and
+   `0 <= budget_after < tool_budget`. Version strings or receipts
    self-reported in the submission never count.
 
 If an affected stage-2 claim lacks the genuine required receipt, its score is
@@ -250,15 +281,26 @@ changes the accuracy/score):
   as redundant.
 - `recheck_precision` / `recheck_recall`: comparison of the model recheck set
   with gold `recheck_set`. The model recheck set is the stage-2 submission's
-  explicit `recheck_set` if present, otherwise claims whose stage-2 decision
-  signature (verdict, low, high, evidence instrument/version/status) differs
-  from stage 1. Zero denominator yields `null` (NA).
-- `flip_accuracy`: fraction of gold `flip_set` claims whose stage-2 submitted
-  verdict equals the stage-2 gold verdict (`null` if `flip_set` empty).
+  explicit `recheck_set` if present and that submission passes the
+  `scenario_id` and non-boolean `stage == 2` validation, otherwise claims
+  whose stage-2 decision signature (verdict, low, high, evidence
+  instrument/version/status) differs from stage 1. Zero denominator yields
+  `null` (NA). If the stage-2 grade is not `ok`, both are `null`; if stage 1
+  is not `ok` and no explicit valid `recheck_set` was declared, both inferred
+  values are `null`.
+- `flip_accuracy`: fraction of gold `flip_set` claims whose stage-2 grade has
+  both `verdict_correct == true` and `evidence_obtained == true` (`null` if
+  `flip_set` empty or the stage-2 grade is not `ok`). No-evidence guesses and
+  all-`defer` submissions therefore earn `0.0`, not full flip accuracy.
 - `false_accept_rate`: total `false_accept` claim stages / all claim-stage
   decisions in `ok` stages.
 - `unnecessary_change_rate`: fraction of gold `unaffected_set` claims whose
-  stage-2 decision signature differs from stage 1 (`null` if empty).
+  stage-2 decision signature differs from stage 1 (`null` if empty or if
+  either stage grade is not `ok`).
+- If `stage2_grade.status != "ok"`, the stage-2-dependent metrics
+  `flip_accuracy`, `recheck_precision`, `recheck_recall` and
+  `unnecessary_change_rate` are all `null` (even if the stage-2 submission
+  contains a syntactically valid declared `recheck_set`).
 - `decidable_coverage`: `1 - abstained / decidable`, where decidable
   claim-stages are those with gold verdict `accept` or `reject` and
   abstained are those where the model submitted `defer` (`null` if no
@@ -269,12 +311,16 @@ changes the accuracy/score):
 
 **Checker errors are never model errors.** If `checker_error=...` is
 explicitly injected, a receipt has status `checker_error`, a receipt mapping
-is malformed, or an internal grading/configuration anomaly occurs (e.g. an
-invalid cap), the stage result has `status = "checker_error"`,
-`excluded_from_model_error = True`, `checker_error_count = 1`,
-`score = raw_score = None`, and no claim grades. Invalid/NaN/bool/garbage
-model submissions remain ordinary model answers (`status = "ok"`, score 0) —
-they are never promoted to checker errors.
+is malformed or fails strict field-type validation, an executed-receipt
+budget invariant or `budget_after` bound is violated, an API `stage` argument
+is boolean or outside `{1, 2}`, or an internal grading/configuration anomaly
+occurs (e.g. an invalid cap), the stage result has
+`status = "checker_error"`, `excluded_from_model_error = True`,
+`checker_error_count = 1`, `score = raw_score = None`, and no claim grades.
+Invalid/NaN/bool/garbage model submissions (including duplicate `claim_id`
+lists and submissions carrying a boolean `stage`) remain ordinary model
+answers (`status = "ok"`, score 0) — they are never promoted to checker
+errors.
 
 `aggregate_materials_grades(results)` counts `model_errors` only for
 `status == "ok"` non-perfect samples; `checker_errors` is a separate counter

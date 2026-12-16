@@ -538,3 +538,49 @@ def test_exact_semantics_match_original_benchmark_formula_for_seed42_cases() -> 
             assert got["high"] == expected["high"], (case["id"], action)
             checked += 1
     assert checked == 36
+
+
+def test_seal_stage1_rejects_boolean_stage_without_sealing() -> None:
+    scenario = MaterialsScenario.from_raw(baseline_raw_scenario())
+    for bad_stage in (True, False):
+        env = MaterialsEnvironment(scenario)
+        submission = _stage1_submission(scenario)
+        submission["stage"] = bad_stage
+        with pytest.raises(MaterialsValidationError):
+            env.seal_stage1(submission)
+        # Failed boolean sealing must not leave the environment sealed or
+        # allow stage-2 release/tools.
+        with pytest.raises(StageNotSealedError):
+            env.open_tool_gateway()
+        # A valid integer stage can still seal the same environment afterwards.
+        seal = env.seal_stage1(_stage1_submission(scenario))
+        assert seal.sealed is True
+        assert seal.scenario_id == scenario.scenario_id
+
+
+def test_initial_and_revision_batch_accessors_return_defensive_copies() -> None:
+    raw = baseline_raw_scenario()
+    scenario = MaterialsScenario.from_raw(raw)
+    initial_snapshot = deepcopy(scenario.initial_batch("inst_1", "batch_A"))
+    revision_snapshot = deepcopy(scenario.revision_batch("batch_A"))
+    assert revision_snapshot is not None
+
+    mutated_initial = scenario.initial_batch("inst_1", "batch_A")
+    mutated_initial["error_bound"]["value"] = "999"
+    mutated_initial["error_bound"]["unit"] = "GPa"
+    mutated_initial["pairs"][0]["a"]["value"] = "0"
+    mutated_initial["pairs"].clear()
+    assert scenario.initial_batch("inst_1", "batch_A") == initial_snapshot
+    assert len(scenario.initial_batch("inst_1", "batch_A")["pairs"]) == 3
+
+    mutated_revision = scenario.revision_batch("batch_A")
+    assert mutated_revision is not None
+    mutated_revision["error_bound"]["value"] = "999"
+    mutated_revision["pairs"][0]["b"]["value"] = "0"
+    mutated_revision["pairs"].clear()
+    assert scenario.revision_batch("batch_A") == revision_snapshot
+    assert len(scenario.revision_batch("batch_A")["pairs"]) == 3
+
+    unavailable_raw = generate_raw_scenario(seed=7, index=0, variant="unavailable_report")
+    unavailable = MaterialsScenario.from_raw(unavailable_raw)
+    assert unavailable.revision_batch("batch_A") is None
