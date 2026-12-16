@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import shutil
 from typing import Any
 import uuid
 
@@ -25,7 +26,9 @@ from recheck.runners.materials_runtime import (
     PrivateScenarioStore,
     build_public_recheck_info,
     classify_scorable,
+    create_isolated_solver_tmp_dir,
     load_materials_receipts,
+    paths_overlap,
     receipt_refs,
     stage_public_summary,
     submission_from_trace_reply,
@@ -88,10 +91,9 @@ class RecheckMaterialsEnv(vf.Env[RecheckMaterialsEnvConfig]):
         scenario = store.get_scenario(scenario_id)
 
         ledger_id = f"ld_{uuid.uuid4().hex}"
-        ledger_dir = Path(ledger_root_base) / ledger_id
+        ledger_root = Path(ledger_root_base)
+        ledger_dir = ledger_root / ledger_id
         ledger_dir.mkdir(parents=True, exist_ok=False)
-        solver_tmp_dir = ledger_dir / "solver_tmp"
-        solver_tmp_dir.mkdir(parents=True, exist_ok=True)
         scope = ("recheck-materials", "main", ledger_id)
 
         ledger = Ledger(ledger_dir)
@@ -116,20 +118,29 @@ class RecheckMaterialsEnv(vf.Env[RecheckMaterialsEnvConfig]):
             scope=scope,
             token_dict=token.to_dict(),
         )
-        state.cv_token = _RUN_STATE.set(
-            {
-                "state": state,
-                "scenario_id": scenario_id,
-                "ledger_id": ledger_id,
-                "ledger_dir": str(ledger_dir),
-                "scope": scope,
-            }
+        solver_tmp_dir = create_isolated_solver_tmp_dir(
+            ledger_id,
+            forbidden_roots=(ledger_root, ledger_dir, Path(scenario_store_root)),
         )
         try:
+            state.cv_token = _RUN_STATE.set(
+                {
+                    "state": state,
+                    "scenario_id": scenario_id,
+                    "ledger_id": ledger_id,
+                    "ledger_dir": str(ledger_dir),
+                    "scope": scope,
+                }
+            )
+            if paths_overlap(solver_tmp_dir, ledger_dir) or paths_overlap(
+                solver_tmp_dir, Path(scenario_store_root)
+            ):
+                raise RuntimeError("solver TMPDIR must be isolated from privileged stores")
             stage1_view_dict = scenario.stage1_view.to_dict()
             stage1_config = Stage1TaskConfig(
                 private_store_root=str(scenario_store_root),
                 solver_tmp_dir=str(solver_tmp_dir),
+                ledger_dir=str(ledger_dir),
             )
             stage1_task = RecheckMaterialsStage1Task(
                 Stage1TaskData(
@@ -180,6 +191,7 @@ class RecheckMaterialsEnv(vf.Env[RecheckMaterialsEnvConfig]):
             stage2_config = Stage2TaskConfig(
                 private_store_root=str(scenario_store_root),
                 solver_tmp_dir=str(solver_tmp_dir),
+                ledger_dir=str(ledger_dir),
                 tools=tool_config,
             )
             stage2_task = RecheckMaterialsStage2Task(
@@ -199,8 +211,13 @@ class RecheckMaterialsEnv(vf.Env[RecheckMaterialsEnvConfig]):
             except Exception:  # noqa: BLE001 - rollout failures live on the trace
                 return
         except BaseException:
-            _RUN_STATE.reset(state.cv_token)
+            if state.cv_token is not None:
+                _RUN_STATE.reset(state.cv_token)
             raise
+        finally:
+            # Task.finalize has already scanned solver workspaces during each
+            # interaction's close; the isolated TMPDIR can now be removed.
+            shutil.rmtree(solver_tmp_dir, ignore_errors=True)
 
     async def finalize(self, task: Any, episode: Any) -> None:
         raw = _RUN_STATE.get()

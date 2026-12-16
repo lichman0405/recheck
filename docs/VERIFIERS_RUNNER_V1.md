@@ -103,19 +103,37 @@ pinned to `NullHarnessConfig(id="null")` on `SubprocessConfig`.
 
 1. Ensures a per-episode ledger directory under the configured `ledger_root`
    and initializes the scope lease and 2-point budget in the P1.1 ledger.
-2. Runs Stage 1 through `agents.solver.interaction(stage1_task)` — a public
+2. Allocates the solver `TMPDIR` via `create_isolated_solver_tmp_dir` in a
+   fresh temporary directory outside (and with no ancestor/descendant or
+   sibling relationship to) `ledger_root`, `ledger_dir` and
+   `private_store_root`. The directory is exposed to solver runtimes only via
+   `Task.runtime_env()["TMPDIR"]`, is scanned for private markers in
+   `Task.finalize` during each interaction close, and is removed in the Env
+   `run()` cleanup after both rollouts finish. The private grader sidecar
+   `private_grade.json` stays in the episode ledger directory and never shares
+   a parent or ancestor tree with the solver `TMPDIR`.
+3. Runs Stage 1 through `agents.solver.interaction(stage1_task)` — a public
    `Stage1View` prompt with no MCP tools.
-3. If the Stage-1 trace succeeded, parses the public JSON submission, seals it
+4. If the Stage-1 trace succeeded, parses the public JSON submission, seals it
    through `MaterialsEnvironment.seal_stage1` (recording the public seal fields
    in `trace.info["stage1_seal"]`) and only then releases the Stage-2
    `Stage2Notification` through `release_stage2(seal)`.
-4. Runs Stage 2 in a separate interaction whose `Stage2Task` declares the
+5. Runs Stage 2 in a separate interaction whose `Stage2Task` declares the
    task-level `MaterialsToolset`. Tools are started only for this rollout.
-5. `finalize(task, episode)` reloads immutable receipts from the ledger
+6. `finalize(task, episode)` reloads immutable receipts from the ledger
    (`load_materials_receipts`), calls `MaterialsGrader.grade_episode` with the
    public submissions and persisted receipts, records the public
    `trace.info["recheck"]` summary and rewards/metrics, and writes a private
    grader-side sidecar beside the ledger (never exported).
+
+Reply extraction is identical online and offline. Online reads
+`verifiers.v1.Trace.last_reply`; offline `extract_last_assistant_content`
+mirrors its rule exactly: if `root_reply` is a string, return
+`root_reply.strip()`; otherwise walk `nodes` in reverse and return the first
+`sampled is True` assistant node's text `.strip()` immediately — even when it
+is `""` — never falling back to an earlier turn. A Stage-2 tool-calling turn
+that carried JSON text followed by an empty final assistant reply therefore
+scores the same online and under cold-start rescoring.
 
 Public `trace.info["recheck"]` fields (schema
 `recheck.materials.trace_info.v1`):
@@ -135,8 +153,11 @@ private revision data or canary markers.
 Failure handling:
 
 - If any stage trace has an error (e.g. model endpoint unrecoverable HTTP 400
-  / disconnect captured by Verifiers' `EvalClient`/interception as a
-  `ProviderError`), `classify_scorable` derives the same public reason online
+  error or a real underlying TCP connection drop, both captured by Verifiers'
+  `EvalClient`/interception as a `ProviderError`; the mock endpoint supports
+  both `{"error": {...}}` and `{"disconnect": True}` and regression runs use
+  `RetryConfig(max_retries=0)` so the interruption is observed promptly),
+  `classify_scorable` derives the same public reason online
   and offline (`trace_error:stageN:<ErrorType>[@<stage>]`,
   `missing_stage:N`). The episode is marked `status="unscorable"`,
   `scorable=false`, `excluded_from_model_error=true`, `reward=null`, all traces
@@ -159,8 +180,10 @@ server → local OpenAI-compatible `/v1/chat/completions` mock endpoint via
 over HTTP. The mock endpoint records every request body for leakage checks.
 Covered scenarios: success, wrong unverified guess (false-accept cap 0.25),
 wrong verdict with genuine receipt, forged tool receipts/summaries/wrong
-instrument query, mid-run unrecoverable endpoint error, and over-budget third
-tool call.
+instrument query, mid-run unrecoverable endpoint HTTP error, real TCP
+disconnect, over-budget third tool call, and an empty-final-reply regression
+(tool-calling turn with JSON text plus final reply `""`) used to assert online
+and cold-start offline scores agree field for field.
 
 ## 7. Trace export and cold-start offline rescoring
 
@@ -181,15 +204,26 @@ Cold-start rescoring (`python -m recheck.runners.offline --export-dir ...
 --private-store ... --output ...`) runs in a fresh Python process that never
 imports `verifiers`, with no online environment, mock endpoint or MCP server:
 
-1. Reads `traces.jsonl` and classifies scorability from public trace fields
+1. Reads `traces.jsonl` strictly as bytes split on the physical LF byte
+   (`b"\n"`), strips at most one trailing CR (`b"\r"`), then UTF-8 decodes and
+   parses each record. It does not use `str.splitlines()`, so legal JSON string
+   content containing Unicode line separators (`U+2028`, `U+2029`, `U+0085`)
+   stays intact. Scorability is classified from public trace fields
    (`ok`/`errors`/stage). Unscorable traces are returned with
    `status="unscorable"`, the deterministic reason and `reward=None`, and are
    excluded from scored results.
 2. For scorable episodes validates the saved receipts manifest: missing file →
    `receipts_missing`; manifest SHA-256 mismatch / edited receipt digest →
    `receipt_manifest_sha256_mismatch`; per-receipt fingerprint mismatch →
-   `receipt_fingerprint_mismatch`; mismatch with `trace.info.receipt_refs` or
-   the exported ledger copy is also detected. Any integrity failure yields
+   `receipt_fingerprint_mismatch`; mismatch with `trace.info.receipt_refs` is
+   also detected. When the record declares a non-empty `ledger_path`, the
+   exported ledger copy is mandatory and fully verified: a path resolving
+   outside `export_dir` → `ledger_copy_path`; missing file →
+   `ledger_copy_missing`; non-string or mismatched `ledger_path_sha256` →
+   `ledger_copy_sha256_mismatch`; invalid `ledger_scope` →
+   `ledger_scope_invalid`; unreadable copy → `ledger_copy_unreadable`; ledger
+   receipts disagreeing with the saved manifest →
+   `ledger_receipts_mismatch`. Any integrity failure yields
    `status="rescoring_error"` with `reward=None` and `trusted_old_reward=false`;
    the old online reward in the trace is never trusted.
 3. Loads the private scenario by opaque `scenario_id`, parses the public
@@ -216,7 +250,10 @@ imports `verifiers`, with no online environment, mock endpoint or MCP server:
   tools/tool-messages/future-revision checks, public exported `traces.jsonl`,
   `trace.task.data`, `trace.info`, solver workspace/temp scans recorded by
   task finalizers, the run root (excluding the private store), and Verifiers
-  runtime cache directories.
+  runtime cache directories. Task finalizers also record non-sensitive
+  `recheck_solver_scan` isolation flags asserting that the solver `TMPDIR`
+  never overlaps the ledger directory or private store root and never shares
+  the ledger directory's parent.
 
 ## 9. Testing markers
 

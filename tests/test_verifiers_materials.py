@@ -494,3 +494,158 @@ def test_concurrent_mcp_tool_calls_obey_p1_budget_atomically(tmp_path: Path) -> 
     conflict = result["conflict_result"]
     assert conflict is not None
     assert "idempotency_key_conflict" in conflict["text"]
+
+
+def _run_cli_rescore(
+    export_dir: Path, store_root: Path, output: Path, work_dir: Path
+) -> dict:
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(work_dir),
+        "PYTHONNOUSERSITE": "1",
+    }
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "recheck.runners.offline",
+            "--export-dir",
+            str(export_dir),
+            "--private-store",
+            str(store_root),
+            "--output",
+            str(output),
+        ],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=True,
+    )
+    summary_line = json.loads(proc.stdout.strip().splitlines()[-1])
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert summary_line["verifiers_imported"] is False
+    assert payload["verifiers_imported"] is False
+    return payload
+
+
+def test_empty_final_reply_online_and_cold_rescore_agree(tmp_path: Path) -> None:
+    batch = run_framework_batch(tmp_path / "empty-final", modes=("empty_final_reply",))
+    episode = batch["episodes"]["empty_final_reply"]
+    assert episode.ok is True
+    stage2_trace = _trace_for_stage(episode, 2)
+    # First Stage-2 turn carried JSON text plus a tool call; final turn was "".
+    assert stage2_trace.last_reply == ""
+    assistant_nodes = [
+        node
+        for node in stage2_trace.nodes
+        if node.sampled and node.message.role == "assistant"
+    ]
+    assert len(assistant_nodes) == 2
+    assert assistant_nodes[0].message.tool_calls
+    assert '"stage": 2' in str(assistant_nodes[0].message.content or "") or '"stage":2' in str(
+        assistant_nodes[0].message.content or ""
+    )
+    assert (assistant_nodes[-1].message.content or "") == ""
+    for trace in episode.traces:
+        info = trace.info["recheck"]
+        assert info["status"] == "ok"
+        assert info["scorable"] is True
+        assert info["reward"] == pytest.approx(0.5)
+        assert info["reward_exact"] == "1/2"
+        assert info["stage1"]["score_exact"] == "1/1"
+        assert info["stage2"]["score_exact"] == "0/1"
+    payload = _run_cli_rescore(
+        batch["export_dir"],
+        batch["store_root"],
+        tmp_path / "empty_rescore.json",
+        tmp_path,
+    )
+    assert payload["summary"] == {
+        "total": 1,
+        "scorable": 1,
+        "unscorable": 0,
+        "rescoring_errors": 0,
+    }
+    result = payload["results"][0]
+    online_info = _trace_info(episode, 2)
+    for key in (
+        "status",
+        "scorable",
+        "reason",
+        "excluded_from_model_error",
+        "reward",
+        "reward_exact",
+        "stage1",
+        "stage2",
+        "metrics",
+        "receipt_refs",
+    ):
+        assert result[key] == online_info[key], f"field {key} differs"
+    assert result["reward"] == pytest.approx(0.5)
+    assert result["grade"] == batch["private_grades"]["empty_final_reply"]["grade"]
+
+
+def test_real_tcp_disconnect_is_captured_as_unscorable(tmp_path: Path) -> None:
+    batch = run_framework_batch(tmp_path / "tcp-disconnect", modes=("tcp_disconnect",))
+    episode = batch["episodes"]["tcp_disconnect"]
+    assert episode.ok is False
+    assert len(episode.traces) == 2
+    stage1_trace = _trace_for_stage(episode, 1)
+    stage2_trace = _trace_for_stage(episode, 2)
+    assert stage1_trace.ok is True
+    assert stage2_trace.ok is False
+    assert stage2_trace.has_error is True
+    assert stage2_trace.errors
+    error_type = stage2_trace.errors[-1].type
+    assert error_type == "ProviderError"
+    assert stage2_trace.reward == 0.0
+    reason = f"trace_error:stage2:{error_type}@{stage2_trace.errors[-1].stage}"
+    for trace in episode.traces:
+        info = trace.info["recheck"]
+        assert info["status"] == "unscorable"
+        assert info["scorable"] is False
+        assert info["reason"] == reason
+        assert info["reward"] is None
+        assert info["reward_exact"] is None
+        assert info["stage1"] is None and info["stage2"] is None
+        assert info["metrics"] == {}
+        assert info["excluded_from_model_error"] is True
+        assert trace.dropped == f"unscorable:{reason}"
+        assert trace.metrics["recheck_scorable"] == 0.0
+    payload = _run_cli_rescore(
+        batch["export_dir"],
+        batch["store_root"],
+        tmp_path / "tcp_rescore.json",
+        tmp_path,
+    )
+    result = payload["results"][0]
+    assert result["status"] == "unscorable"
+    assert result["scorable"] is False
+    assert result["reason"] == reason
+    assert result["reward"] is None
+    assert result["excluded_from_model_error"] is True
+    assert result["trusted_old_reward"] is False
+
+
+def test_solver_tmpdir_is_isolated_from_ledger_and_private_store(batch) -> None:
+    checked = 0
+    for mode, episode in batch["episodes"].items():
+        for trace in episode.traces:
+            scan = trace.info.get("recheck_solver_scan")
+            if scan is None:
+                # Failed traces never reach Task.finalize in verifiers.v1.
+                assert trace.ok is False, mode
+                continue
+            assert scan["solver_tmp_overlaps_ledger_dir"] is False, mode
+            assert scan["solver_tmp_shares_parent_with_ledger_dir"] is False, mode
+            assert scan["solver_tmp_isolated_from_ledger_dir"] is True, mode
+            assert scan["solver_tmp_overlaps_private_store"] is False, mode
+            assert scan["solver_tmp_isolated_from_private_store"] is True, mode
+            checked += 1
+    assert checked == len(SCENARIO_MODES) * 2 - 1
+    info = _trace_info(batch["episodes"]["success"], 2)
+    ledger_dir = batch["ledger_root"] / info["ledger_id"]
+    assert (ledger_dir / "private_grade.json").is_file()
+    assert not (ledger_dir / "solver_tmp").exists()

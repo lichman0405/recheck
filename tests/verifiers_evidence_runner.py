@@ -359,6 +359,243 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
 
+    # P2.2 review-01 regression evidence: empty final reply parity, real TCP
+    # disconnect, exported ledger copy integrity and Unicode JSONL separators.
+    public_fields = PUBLIC_FIELDS
+    empty_batch = run_framework_batch(
+        work_dir / "regression_empty_final", modes=("empty_final_reply",)
+    )
+    empty_episode = empty_batch["episodes"]["empty_final_reply"]
+    empty_online = None
+    empty_stage2_last_reply = None
+    for trace in empty_episode.traces:
+        if getattr(trace.task.data, "stage", None) == 2:
+            empty_online = trace.info["recheck"]
+            empty_stage2_last_reply = trace.last_reply
+    assert empty_online is not None
+    empty_offline = _run_offline(
+        empty_batch["export_dir"],
+        empty_batch["store_root"],
+        work_dir / "empty_final_rescore.json",
+        work_dir,
+    )
+    empty_result = empty_offline["payload"]["results"][0]
+    empty_fields_equal = {
+        field: empty_result[field] == empty_online[field] for field in public_fields
+    }
+    assert all(empty_fields_equal.values())
+    assert empty_online["reward"] == empty_result["reward"] == 0.5
+    assert empty_stage2_last_reply == ""
+
+    tcp_batch = run_framework_batch(
+        work_dir / "regression_tcp_disconnect", modes=("tcp_disconnect",)
+    )
+    tcp_episode = tcp_batch["episodes"]["tcp_disconnect"]
+    tcp_stage2 = next(
+        t for t in tcp_episode.traces if getattr(t.task.data, "stage", None) == 2
+    )
+    tcp_reason = f"trace_error:stage2:{tcp_stage2.errors[-1].type}@{tcp_stage2.errors[-1].stage}"
+    tcp_checks = []
+    for trace in tcp_episode.traces:
+        info = trace.info["recheck"]
+        assert info["status"] == "unscorable"
+        assert info["reason"] == tcp_reason
+        tcp_checks.append(
+            {
+                "stage": getattr(trace.task.data, "stage", None),
+                "ok": trace.ok,
+                "status": info["status"],
+                "reason": info["reason"],
+                "reward": info["reward"],
+                "excluded_from_model_error": info["excluded_from_model_error"],
+                "dropped": trace.dropped,
+            }
+        )
+
+    ledger_mutations = []
+    success_episode_id = batch["records"]["success"]["episode_id"]
+    success_record = batch["records"]["success"]
+    for mutation, expected_reason in (
+        ("delete_ledger", "ledger_copy_missing"),
+        ("tamper_metadata_sha", "ledger_copy_sha256_mismatch"),
+        ("tamper_ledger_bytes", "ledger_copy_sha256_mismatch"),
+        ("path_escape", "ledger_copy_path"),
+    ):
+        copy_dir = work_dir / f"export_ledger_{mutation}"
+        shutil.copytree(batch["export_dir"], copy_dir)
+        traces_path = copy_dir / "traces.jsonl"
+        lines = traces_path.read_bytes().split(b"\n")
+        target_index = None
+        target_record = None
+        for index, line in enumerate(lines):
+            if not line.strip():
+                continue
+            parsed = json.loads(line.decode("utf-8"))
+            if parsed.get("episode_id") == success_episode_id:
+                target_index = index
+                target_record = parsed
+                break
+        assert target_index is not None and target_record is not None
+        ledger_path = copy_dir / target_record["ledger_path"]
+        if mutation == "delete_ledger":
+            ledger_path.unlink()
+        elif mutation == "tamper_metadata_sha":
+            target_record["ledger_path_sha256"] = "0" * 64
+        elif mutation == "tamper_ledger_bytes":
+            ledger_path.write_bytes(ledger_path.read_bytes() + b"\x00")
+        elif mutation == "path_escape":
+            shutil.copy2(ledger_path, work_dir / "escaped_ledger.sqlite3")
+            target_record["ledger_path"] = "../escaped_ledger.sqlite3"
+        if mutation in ("tamper_metadata_sha", "path_escape"):
+            lines[target_index] = (
+                json.dumps(
+                    target_record,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            ).encode("utf-8")
+            traces_path.write_bytes(b"\n".join(lines))
+        mutation_out = work_dir / f"rescore_ledger_{mutation}.json"
+        mutation_offline = _run_offline(
+            copy_dir, batch["store_root"], mutation_out, work_dir
+        )
+        mutation_result = next(
+            item
+            for item in mutation_offline["payload"]["results"]
+            if item["episode_id"] == success_episode_id
+        )
+        assert mutation_result["status"] == "rescoring_error"
+        assert mutation_result["reason"] == expected_reason
+        assert mutation_result["reward"] is None
+        ledger_mutations.append(
+            {
+                "mutation": mutation,
+                "expected_reason": expected_reason,
+                "status": mutation_result["status"],
+                "reason": mutation_result["reason"],
+                "reward": mutation_result["reward"],
+                "trusted_old_reward": mutation_result["trusted_old_reward"],
+                "detected": mutation_result["status"] == "rescoring_error"
+                and mutation_result["reward"] is None,
+            }
+        )
+
+    unicode_dir = work_dir / "export_unicode"
+    shutil.copytree(batch["export_dir"], unicode_dir)
+    unicode_traces = unicode_dir / "traces.jsonl"
+    unicode_lines = unicode_traces.read_bytes().split(b"\n")
+    modified = False
+    for index, line in enumerate(unicode_lines):
+        if not line.strip():
+            continue
+        parsed = json.loads(line.decode("utf-8"))
+        if parsed.get("episode_id") != success_episode_id:
+            continue
+        stage1 = next(
+            trace
+            for trace in parsed["episode"]["traces"]
+            if trace.get("task", {}).get("data", {}).get("stage") == 1
+        )
+        original = stage1["nodes"][0]["message"]["content"]
+        stage1["nodes"][0]["message"]["content"] = (
+            "note\u2028line\u2029next\u0085sep\n" + original + "\u2028tail"
+        )
+        unicode_lines[index] = (
+            json.dumps(
+                parsed, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+        ).encode("utf-8")
+        modified = True
+        break
+    assert modified
+    unicode_traces.write_bytes(b"\n".join(unicode_lines))
+    unicode_raw = unicode_traces.read_bytes()
+    assert "\u2028".encode("utf-8") in unicode_raw
+    assert "\u2029".encode("utf-8") in unicode_raw
+    assert "\u0085".encode("utf-8") in unicode_raw
+    unicode_offline = _run_offline(
+        unicode_dir,
+        batch["store_root"],
+        work_dir / "unicode_rescore.json",
+        work_dir,
+    )
+    unicode_result = next(
+        item
+        for item in unicode_offline["payload"]["results"]
+        if item["episode_id"] == success_episode_id
+    )
+    assert unicode_result["status"] == "ok"
+    assert unicode_result["reward"] == 1.0
+
+    isolation_entries = leak_report.get("solver_tmp_isolation") or []
+    assert isolation_entries
+    assert all(
+        entry.get("solver_tmp_overlaps_ledger_dir") is False
+        and entry.get("solver_tmp_shares_parent_with_ledger_dir") is False
+        and entry.get("solver_tmp_isolated_from_ledger_dir") is True
+        and entry.get("solver_tmp_overlaps_private_store") is False
+        and entry.get("solver_tmp_isolated_from_private_store") is True
+        for entry in isolation_entries
+    )
+    regression_doc = {
+        "schema_version": "recheck.p22.review01_regressions.v1",
+        "empty_final_reply": {
+            "online_reward": empty_online["reward"],
+            "online_reward_exact": empty_online["reward_exact"],
+            "offline_reward": empty_result["reward"],
+            "offline_reward_exact": empty_result["reward_exact"],
+            "stage2_last_reply": empty_stage2_last_reply,
+            "fields_equal": empty_fields_equal,
+            "all_public_fields_equal": all(empty_fields_equal.values()),
+            "full_grade_equal": empty_result["grade"]
+            == empty_batch["private_grades"]["empty_final_reply"]["grade"],
+        },
+        "real_tcp_disconnect": {
+            "episode_ok": tcp_episode.ok,
+            "error_type": tcp_stage2.errors[-1].type,
+            "error_stage": tcp_stage2.errors[-1].stage,
+            "reason": tcp_reason,
+            "traces": tcp_checks,
+            "all_unscorable": all(
+                item["status"] == "unscorable" and item["reward"] is None
+                for item in tcp_checks
+            ),
+        },
+        "ledger_copy_tamper_checks": ledger_mutations,
+        "all_ledger_tamper_detected": all(
+            item["detected"] for item in ledger_mutations
+        ),
+        "unicode_jsonl_rescore": {
+            "unicode_separators_present": {
+                "U+2028": True,
+                "U+2029": True,
+                "U+0085": True,
+            },
+            "status": unicode_result["status"],
+            "reward": unicode_result["reward"],
+            "reward_exact": unicode_result["reward_exact"],
+            "matches_online": all(
+                unicode_result[field]
+                == next(
+                    trace.info["recheck"]
+                    for trace in batch["episodes"]["success"].traces
+                    if getattr(trace.task.data, "stage", None) == 2
+                )[field]
+                for field in public_fields
+            ),
+        },
+        "solver_tmp_isolation": {
+            "entries_checked": len(isolation_entries),
+            "all_isolated": True,
+            "entries": isolation_entries,
+        },
+    }
+    (out_dir / "regression_checks.json").write_text(
+        json.dumps(clean(regression_doc), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
     concurrency = run_direct_concurrency(work_dir / "concurrency", count=12)
     assert concurrency["success_count"] == 2
     assert concurrency["rejected_count"] == 10

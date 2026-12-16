@@ -14,7 +14,9 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import tempfile
 from typing import Any
 
 from recheck.core.ledger import Ledger
@@ -212,33 +214,92 @@ def submission_from_trace_reply(
     }
 
 
-def extract_last_assistant_content(trace_record: Mapping[str, Any]) -> str:
-    """Read the last sampled assistant text from a serialized Trace record."""
+def _assistant_content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part["text"]
+            for part in content
+            if isinstance(part, Mapping) and isinstance(part.get("text"), str)
+        )
+    return ""
 
+
+def extract_last_assistant_content(trace_record: Mapping[str, Any]) -> str:
+    """Read the trace's final reply using the exact ``verifiers.v1.Trace.last_reply`` rule.
+
+    ``root_reply`` takes precedence whenever it is a string.  Otherwise the
+    first sampled assistant node found while walking ``nodes`` in reverse is
+    authoritative: its text is returned immediately, even when it is empty, and
+    earlier turns are never consulted as a fallback.
+    """
+
+    root_reply = trace_record.get("root_reply")
+    if isinstance(root_reply, str):
+        return root_reply.strip()
     nodes = trace_record.get("nodes")
     if isinstance(nodes, list):
         for node in reversed(nodes):
-            if not isinstance(node, Mapping) or not node.get("sampled"):
+            if not isinstance(node, Mapping) or node.get("sampled") is not True:
                 continue
             message = node.get("message")
             if not isinstance(message, Mapping) or message.get("role") != "assistant":
                 continue
-            content = message.get("content")
-            if isinstance(content, str) and content.strip():
-                return content
-            if isinstance(content, list):
-                parts: list[str] = []
-                for part in content:
-                    if isinstance(part, Mapping) and isinstance(part.get("text"), str):
-                        parts.append(part["text"])
-                joined = "".join(parts)
-                if joined.strip():
-                    return joined
-    for key in ("root_reply", "last_reply"):
-        value = trace_record.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
+            return _assistant_content_text(message.get("content")).strip()
     return ""
+
+
+def paths_overlap(path_a: Path | str, path_b: Path | str) -> bool:
+    """Whether two paths are equal or one contains the other."""
+
+    resolved_a = Path(path_a).resolve()
+    resolved_b = Path(path_b).resolve()
+    return (
+        resolved_a == resolved_b
+        or resolved_a in resolved_b.parents
+        or resolved_b in resolved_a.parents
+    )
+
+
+def create_isolated_solver_tmp_dir(
+    ledger_id: str,
+    forbidden_roots: Sequence[Path | str] = (),
+) -> Path:
+    """Create a fresh solver TMPDIR unrelated to ledger/private-store trees.
+
+    The candidate base must not itself overlap any forbidden root, so the
+    created directory can never share an ancestor/descendant relationship (or
+    even a parent directory) with privileged ledger or private scenario data.
+    """
+
+    forbidden = [Path(root).resolve() for root in forbidden_roots if root]
+    candidates: list[str | None] = [None, "/var/tmp", "/tmp"]
+    home = Path.home()
+    if home.is_dir():
+        candidates.append(str(home))
+    seen: set[Path] = set()
+    for base in candidates:
+        base_path = Path(tempfile.gettempdir() if base is None else base)
+        try:
+            resolved_base = base_path.resolve()
+        except OSError:
+            continue
+        if resolved_base in seen or not resolved_base.is_dir():
+            continue
+        seen.add(resolved_base)
+        if any(paths_overlap(resolved_base, root) for root in forbidden):
+            continue
+        try:
+            candidate = Path(
+                tempfile.mkdtemp(prefix=f"recheck-solver-{ledger_id}-", dir=base)
+            )
+        except OSError:
+            continue
+        if not any(paths_overlap(candidate, root) for root in forbidden):
+            return candidate
+        shutil.rmtree(candidate, ignore_errors=True)
+    raise RuntimeError("unable to create isolated solver temp directory")
 
 
 def _trace_stage_from_record(trace_record: Mapping[str, Any]) -> int | None:
@@ -711,24 +772,57 @@ def _read_manifest(
             "receipt_ref_mismatch",
             "trace receipt references do not match saved receipt manifest",
         )
-    # If an exported ledger copy exists, cross-check it against the manifest.
+    # When an exported ledger copy is declared, it must be a complete, intact
+    # copy strictly inside the export directory and agree with the manifest.
     ledger_rel = record.get("ledger_path")
     ledger_scope = record.get("ledger_scope")
-    if isinstance(ledger_rel, str) and isinstance(ledger_scope, list) and len(ledger_scope) == 3:
-        ledger_path = export_dir / ledger_rel
-        if ledger_path.is_file():
-            ledger_root = ledger_path.parent
-            try:
-                ledger_receipts = load_materials_receipts(
-                    ledger_root, tuple(str(x) for x in ledger_scope)  # type: ignore[arg-type]
-                )
-            except Exception as exc:  # noqa: BLE001 - integrity failure maps to detection
-                raise ReceiptIntegrityError("ledger_copy_unreadable", str(exc)) from exc
-            if receipt_refs(ledger_receipts) != receipt_refs(receipts):
-                raise ReceiptIntegrityError(
-                    "ledger_receipts_mismatch",
-                    "exported ledger copy disagrees with saved receipt manifest",
-                )
+    if ledger_rel is not None and ledger_rel != "":
+        if not isinstance(ledger_rel, str):
+            raise ReceiptIntegrityError(
+                "ledger_copy_path", "exported ledger path must be a relative string"
+            )
+        export_root = export_dir.resolve()
+        ledger_path = (export_dir / ledger_rel).resolve()
+        if export_root not in ledger_path.parents:
+            raise ReceiptIntegrityError(
+                "ledger_copy_path", "exported ledger path escapes export directory"
+            )
+        if not ledger_path.is_file():
+            raise ReceiptIntegrityError(
+                "ledger_copy_missing", "exported ledger copy file is missing"
+            )
+        expected_ledger_sha = record.get("ledger_path_sha256")
+        actual_ledger_sha = hashlib.sha256(ledger_path.read_bytes()).hexdigest()
+        if (
+            not isinstance(expected_ledger_sha, str)
+            or not expected_ledger_sha
+            or expected_ledger_sha != actual_ledger_sha
+        ):
+            raise ReceiptIntegrityError(
+                "ledger_copy_sha256_mismatch",
+                "exported ledger copy digest does not match exported metadata",
+            )
+        if not (
+            isinstance(ledger_scope, list)
+            and len(ledger_scope) == 3
+            and all(isinstance(item, str) and item for item in ledger_scope)
+        ):
+            raise ReceiptIntegrityError(
+                "ledger_scope_invalid",
+                "exported ledger scope must be three non-empty strings",
+            )
+        ledger_root = ledger_path.parent
+        try:
+            ledger_receipts = load_materials_receipts(
+                ledger_root, tuple(ledger_scope)  # type: ignore[arg-type]
+            )
+        except Exception as exc:  # noqa: BLE001 - integrity failure maps to detection
+            raise ReceiptIntegrityError("ledger_copy_unreadable", str(exc)) from exc
+        if receipt_refs(ledger_receipts) != receipt_refs(receipts):
+            raise ReceiptIntegrityError(
+                "ledger_receipts_mismatch",
+                "exported ledger copy disagrees with saved receipt manifest",
+            )
     return receipts
 
 
@@ -778,9 +872,15 @@ def rescore_export(
     if not traces_path.is_file():
         raise FileNotFoundError(f"missing exported traces file: {traces_path}")
     results: list[dict[str, Any]] = []
-    for line in traces_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
+    # JSONL records are delimited strictly by the physical LF byte; only an
+    # optional trailing CR is stripped.  str.splitlines() would also split on
+    # Unicode line separators (U+2028, U+2029, U+0085) inside valid JSON strings.
+    for raw_line in traces_path.read_bytes().split(b"\n"):
+        if raw_line.endswith(b"\r"):
+            raw_line = raw_line[:-1]
+        if not raw_line.strip():
             continue
+        line = raw_line.decode("utf-8")
         record = json.loads(line)
         episode_id = record.get("episode_id")
         scenario_id = record.get("scenario_id")
@@ -904,10 +1004,12 @@ __all__ = [
     "ReceiptIntegrityError",
     "build_public_recheck_info",
     "classify_scorable",
+    "create_isolated_solver_tmp_dir",
     "export_episode_record",
     "extract_json_object",
     "extract_last_assistant_content",
     "load_materials_receipts",
+    "paths_overlap",
     "receipt_manifest_document",
     "receipt_refs",
     "rescore_export",

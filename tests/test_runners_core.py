@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+import tempfile
 
 import pytest
 
@@ -21,8 +22,11 @@ from recheck.runners.materials_runtime import (
     TOOL_NAME,
     build_public_recheck_info,
     classify_scorable,
+    create_isolated_solver_tmp_dir,
     export_episode_record,
+    extract_last_assistant_content,
     load_materials_receipts,
+    paths_overlap,
     receipt_refs,
     rescore_export,
     stage_public_summary,
@@ -387,3 +391,268 @@ def test_classify_scorable_reasons_are_public_and_deterministic() -> None:
     assert classify_scorable(
         [{"stage": 2, "ok": True, "errors": []}]
     ) == (False, "missing_stage:1")
+
+
+def test_extract_last_assistant_content_matches_verifiers_trace_last_reply() -> None:
+    earlier = {
+        "sampled": True,
+        "message": {"role": "assistant", "content": '{"stage": 2, "decisions": []}'},
+    }
+    empty_final = {
+        "sampled": True,
+        "message": {"role": "assistant", "content": ""},
+    }
+    # Final sampled assistant reply is empty: return "" and never fall back.
+    assert (
+        extract_last_assistant_content({"nodes": [earlier, empty_final]}) == ""
+    )
+    # None content also yields "" without falling back.
+    none_final = {"sampled": True, "message": {"role": "assistant", "content": None}}
+    assert extract_last_assistant_content({"nodes": [earlier, none_final]}) == ""
+    # Whitespace is stripped; unsampled/tool nodes are skipped.
+    assert (
+        extract_last_assistant_content(
+            {
+                "nodes": [
+                    earlier,
+                    {"sampled": False, "message": {"role": "assistant", "content": "ignored"}},
+                    {"sampled": True, "message": {"role": "tool", "content": "tool"}},
+                    {"sampled": True, "message": {"role": "assistant", "content": "  final  "}},
+                ]
+            }
+        )
+        == "final"
+    )
+    # Explicit root_reply always takes precedence, even when empty.
+    assert (
+        extract_last_assistant_content(
+            {"root_reply": "  root  ", "nodes": [earlier]}
+        )
+        == "root"
+    )
+    assert (
+        extract_last_assistant_content(
+            {"root_reply": "", "nodes": [earlier]}
+        )
+        == ""
+    )
+    assert (
+        extract_last_assistant_content(
+            {"root_reply": None, "nodes": [earlier]}
+        )
+        == '{"stage": 2, "decisions": []}'
+    )
+    # No assistant node and no root_reply.
+    assert extract_last_assistant_content({"nodes": []}) == ""
+    assert extract_last_assistant_content({"last_reply": "stale"}) == ""
+
+
+def _build_integrity_export(tmp_path: Path) -> tuple[Path, dict, dict]:
+    raw = baseline_raw_scenario()
+    sid = raw["scenario_id"]
+    scenario = MaterialsScenario.from_raw(raw)
+    grader = MaterialsGrader(scenario)
+    stage1_sub = _gold_submission(grader, 1)
+    stage2_sub = _gold_submission(grader, 2)
+    ledger_dir = tmp_path / "ledgers" / "ld_integrity"
+    scope, _ = _ledger_with_tool_call(ledger_dir, scenario, "inst_1")
+    receipts = load_materials_receipts(ledger_dir, scope)
+    grade = grader.grade_episode(stage1_sub, stage2_sub, receipts)
+    info = build_public_recheck_info(
+        scenario_id=sid,
+        trace_stage=2,
+        ledger_id="ld_integrity",
+        ledger_scope=scope,
+        status=grade.status,
+        scorable=True,
+        reason=None,
+        excluded_from_model_error=grade.excluded_from_model_error,
+        reward=grade.reward,
+        reward_exact=grade.reward_exact,
+        stage1=stage_public_summary(grade.stage1),
+        stage2=stage_public_summary(grade.stage2),
+        metrics=grade.metrics,
+        refs=receipt_refs(receipts),
+    )
+    record = _episode_record(scenario, stage1_sub, stage2_sub)
+    for trace in record["traces"]:
+        trace["info"] = {"recheck": info}
+    store = PrivateScenarioStore(tmp_path / "private")
+    store.put_scenario(sid, raw)
+    export_dir = tmp_path / "export"
+    exported = export_episode_record(
+        export_dir,
+        record,
+        scenario_id=sid,
+        episode_id="ep-core",
+        ledger_source_dir=ledger_dir,
+        ledger_scope=scope,
+    )
+    return export_dir, exported, info
+
+
+def _rewrite_export_record(export_dir: Path, mutator) -> None:
+    traces_path = export_dir / "traces.jsonl"
+    lines = [line for line in traces_path.read_bytes().split(b"\n") if line.strip()]
+    record = json.loads(lines[0].decode("utf-8"))
+    mutator(record)
+    traces_path.write_bytes(
+        (
+            json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            + "\n"
+        ).encode("utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation,expected_reason",
+    [
+        ("delete_ledger", "ledger_copy_missing"),
+        ("tamper_metadata_sha", "ledger_copy_sha256_mismatch"),
+        ("tamper_ledger_bytes", "ledger_copy_sha256_mismatch"),
+        ("path_escape", "ledger_copy_path"),
+        ("invalid_scope", "ledger_scope_invalid"),
+    ],
+)
+def test_cold_rescore_validates_exported_ledger_copy_completely(
+    tmp_path: Path, mutation: str, expected_reason: str
+) -> None:
+    export_dir, exported, _info = _build_integrity_export(tmp_path)
+    ledger_path = export_dir / exported["ledger_path"]
+    if mutation == "delete_ledger":
+        ledger_path.unlink()
+    elif mutation == "tamper_metadata_sha":
+        _rewrite_export_record(
+            export_dir, lambda rec: rec.__setitem__("ledger_path_sha256", "0" * 64)
+        )
+    elif mutation == "tamper_ledger_bytes":
+        ledger_path.write_bytes(ledger_path.read_bytes() + b"\x00")
+    elif mutation == "path_escape":
+        escaped = tmp_path / "escaped_ledger.sqlite3"
+        shutil.copy2(ledger_path, escaped)
+        _rewrite_export_record(
+            export_dir, lambda rec: rec.__setitem__("ledger_path", "../escaped_ledger.sqlite3")
+        )
+    elif mutation == "invalid_scope":
+        _rewrite_export_record(
+            export_dir, lambda rec: rec.__setitem__("ledger_scope", ["recheck-materials", "main"])
+        )
+    results = rescore_export(export_dir, tmp_path / "private")
+    result = results[0]
+    assert result["status"] == "rescoring_error"
+    assert result["reason"] == expected_reason
+    assert result["scorable"] is False
+    assert result["reward"] is None
+    assert result["grade"] is None
+    assert result["trusted_old_reward"] is False
+
+
+def test_cold_rescore_reads_jsonl_by_physical_newline_with_unicode_separators(
+    tmp_path: Path,
+) -> None:
+    raw = baseline_raw_scenario()
+    sid = raw["scenario_id"]
+    scenario = MaterialsScenario.from_raw(raw)
+    grader = MaterialsGrader(scenario)
+    stage1_sub = _gold_submission(grader, 1)
+    stage2_sub = _gold_submission(grader, 2)
+    ledger_dir = tmp_path / "ledgers" / "ld_unicode"
+    scope, _ = _ledger_with_tool_call(ledger_dir, scenario, "inst_1")
+    receipts = load_materials_receipts(ledger_dir, scope)
+    grade = grader.grade_episode(stage1_sub, stage2_sub, receipts)
+    info = build_public_recheck_info(
+        scenario_id=sid,
+        trace_stage=2,
+        ledger_id="ld_unicode",
+        ledger_scope=scope,
+        status=grade.status,
+        scorable=True,
+        reason=None,
+        excluded_from_model_error=grade.excluded_from_model_error,
+        reward=grade.reward,
+        reward_exact=grade.reward_exact,
+        stage1=stage_public_summary(grade.stage1),
+        stage2=stage_public_summary(grade.stage2),
+        metrics=grade.metrics,
+        refs=receipt_refs(receipts),
+    )
+    record = _episode_record(scenario, stage1_sub, stage2_sub)
+    for trace in record["traces"]:
+        trace["info"] = {"recheck": info}
+        original = trace["nodes"][0]["message"]["content"]
+        trace["nodes"][0]["message"]["content"] = (
+            "note\u2028line\u2029next\u0085sep\n" + original + "\u2028tail"
+        )
+    store = PrivateScenarioStore(tmp_path / "private")
+    store.put_scenario(sid, raw)
+    export_dir = tmp_path / "export"
+    export_episode_record(
+        export_dir,
+        record,
+        scenario_id=sid,
+        episode_id="ep-unicode",
+        ledger_source_dir=ledger_dir,
+        ledger_scope=scope,
+    )
+    raw_bytes = (export_dir / "traces.jsonl").read_bytes()
+    assert "\u2028".encode("utf-8") in raw_bytes
+    assert "\u2029".encode("utf-8") in raw_bytes
+    assert "\u0085".encode("utf-8") in raw_bytes
+    results = rescore_export(export_dir, tmp_path / "private")
+    assert len(results) == 1
+    result = results[0]
+    assert result["status"] == "ok"
+    assert result["scorable"] is True
+    assert result["reward"] == 1.0
+    assert result["reward_exact"] == "1/1"
+    assert result["grade"] == grade.to_dict()
+    for key in (
+        "status",
+        "scorable",
+        "reason",
+        "excluded_from_model_error",
+        "reward",
+        "reward_exact",
+        "stage1",
+        "stage2",
+        "metrics",
+        "receipt_refs",
+    ):
+        assert result[key] == info[key]
+
+
+def test_solver_tmp_dir_is_isolated_from_ledger_and_private_roots(tmp_path: Path) -> None:
+    ledger_root = tmp_path / "ledgers"
+    ledger_dir = ledger_root / "ld_isolated"
+    private_root = tmp_path / "private"
+    ledger_dir.mkdir(parents=True)
+    private_root.mkdir()
+    tmp_dir = create_isolated_solver_tmp_dir(
+        "ld_isolated",
+        forbidden_roots=(ledger_root, ledger_dir, private_root),
+    )
+    try:
+        assert tmp_dir.is_dir()
+        assert tmp_dir.name.startswith("recheck-solver-ld_isolated-")
+        assert not paths_overlap(tmp_dir, ledger_root)
+        assert not paths_overlap(tmp_dir, ledger_dir)
+        assert not paths_overlap(tmp_dir, private_root)
+        assert tmp_dir.parent != ledger_dir
+        assert tmp_dir.parent != ledger_dir.parent
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_solver_tmp_dir_skips_forbidden_temp_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger_root = tmp_path / "ledgers"
+    nested_temp = ledger_root / "solver_tmp_base"
+    nested_temp.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(nested_temp))
+    tmp_dir = create_isolated_solver_tmp_dir("ld_nested", forbidden_roots=(ledger_root,))
+    try:
+        assert not paths_overlap(tmp_dir, ledger_root)
+        assert tmp_dir.is_dir()
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)

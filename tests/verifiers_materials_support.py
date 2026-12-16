@@ -253,6 +253,37 @@ def make_responder(specs: list[dict[str, Any]]):
                     "message": "simulated unrecoverable provider error after tool call",
                 }
             }
+        if mode == "tcp_disconnect":
+            if not tool_messages:
+                return {
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "name": TOOL_NAME,
+                            "arguments": {
+                                "instrument_id": "inst_1",
+                                "idempotency_key": f"{sid}:k1",
+                            },
+                        }
+                    ]
+                }
+            return {"disconnect": True}
+        if mode == "empty_final_reply":
+            if not tool_messages:
+                return {
+                    "content": submissions["stage2"],
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "name": TOOL_NAME,
+                            "arguments": {
+                                "instrument_id": "inst_1",
+                                "idempotency_key": f"{sid}:k1",
+                            },
+                        }
+                    ],
+                }
+            return {"content": ""}
         if mode == "over_budget":
             if len(tool_messages) == 0:
                 return {
@@ -589,11 +620,13 @@ def build_leak_scan_report(bundle: dict[str, Any]) -> dict[str, Any]:
             public_key_hits += 1
 
     solver_metrics: list[dict[str, Any]] = []
+    solver_tmp_isolation: list[dict[str, Any]] = []
     for mode, episode in bundle["episodes"].items():
         for trace in episode.traces:
             task_data = trace.task.data.model_dump(mode="json")
             trace_task_data_canary_hits += _scan_canary_in_object(task_data, markers)
             trace_info_canary_hits += _scan_canary_in_object(trace.info, markers)
+            scan_info = trace.info.get("recheck_solver_scan")
             solver_metrics.append(
                 {
                     "mode": mode,
@@ -604,9 +637,21 @@ def build_leak_scan_report(bundle: dict[str, Any]) -> dict[str, Any]:
                     "solver_workspace_canary_hits": trace.metrics.get(
                         "solver_workspace_canary_hits"
                     ),
-                    "recheck_solver_scan": trace.info.get("recheck_solver_scan"),
+                    "recheck_solver_scan": scan_info,
                 }
             )
+            if isinstance(scan_info, dict):
+                solver_tmp_isolation.append(
+                    {
+                        "mode": mode,
+                        "stage": getattr(trace.task.data, "stage", None),
+                        **{
+                            key: value
+                            for key, value in scan_info.items()
+                            if key.startswith("solver_tmp_")
+                        },
+                    }
+                )
     solver_workspace_canary_hits = sum(
         int(item["solver_workspace_canary_hits"] or 0) for item in solver_metrics
     )
@@ -671,6 +716,7 @@ def build_leak_scan_report(bundle: dict[str, Any]) -> dict[str, Any]:
         "exported_jsonl_canary_hits": exported_jsonl_canary_hits,
         "solver_workspace_metrics": solver_metrics,
         "solver_workspace_canary_hits": solver_workspace_canary_hits,
+        "solver_tmp_isolation": solver_tmp_isolation,
         "run_root_nonprivate_scan": root_scan,
         "verifiers_cache_scan": {
             "files_scanned": cache_files,

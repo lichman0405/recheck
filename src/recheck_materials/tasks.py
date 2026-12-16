@@ -14,7 +14,7 @@ from typing import Any
 
 import verifiers.v1 as vf
 
-from recheck.runners.materials_runtime import PrivateScenarioStore
+from recheck.runners.materials_runtime import PrivateScenarioStore, paths_overlap
 from recheck_materials.models import (
     RecheckMaterialsTaskData,
     Stage1TaskData,
@@ -128,6 +128,8 @@ class StageTaskConfig(vf.TaskConfig):
     """Private store root used only by the server-side workspace leak scanner."""
     solver_tmp_dir: str = ""
     """Dedicated per-episode TMPDIR for solver prompt staging and temp files."""
+    ledger_dir: str = ""
+    """Server-side episode ledger directory, used only for isolation assertions."""
 
 
 class Stage1TaskConfig(StageTaskConfig):
@@ -160,12 +162,28 @@ def _scan_task_workspace(task: Any, trace: Any, runtime: Any) -> None:
         "solver_workspace_bytes_scanned", float(stats["bytes_scanned"])
     )
     trace.record_metric("solver_workspace_canary_hits", float(stats["canary_hits"]))
-    trace.info["recheck_solver_scan"] = {
+    scan_info: dict[str, Any] = {
         "files_scanned": stats["files_scanned"],
         "bytes_scanned": stats["bytes_scanned"],
         "canary_hits": stats["canary_hits"],
         "markers_checked": len(markers),
     }
+    solver_tmp = getattr(config, "solver_tmp_dir", "")
+    ledger_dir = getattr(config, "ledger_dir", "")
+    private_root = getattr(config, "private_store_root", "")
+    if solver_tmp and ledger_dir:
+        solver_path = Path(solver_tmp).resolve()
+        ledger_path = Path(ledger_dir).resolve()
+        overlaps_ledger = paths_overlap(solver_path, ledger_path)
+        shares_parent = solver_path.parent == ledger_path
+        scan_info["solver_tmp_overlaps_ledger_dir"] = overlaps_ledger
+        scan_info["solver_tmp_shares_parent_with_ledger_dir"] = shares_parent
+        scan_info["solver_tmp_isolated_from_ledger_dir"] = not overlaps_ledger and not shares_parent
+    if solver_tmp and private_root:
+        overlaps_private = paths_overlap(solver_tmp, private_root)
+        scan_info["solver_tmp_overlaps_private_store"] = overlaps_private
+        scan_info["solver_tmp_isolated_from_private_store"] = not overlaps_private
+    trace.info["recheck_solver_scan"] = scan_info
 
 
 class RecheckMaterialsStage1Task(
