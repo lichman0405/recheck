@@ -1,0 +1,71 @@
+"""P3.1 takeover control, capability simulation, and portable workspace snapshots."""
+
+from recheck.control.controller import (
+    ActorSession,
+    ControlController,
+    Controller,
+    HarnessRegistry,
+    PreparedToolCall,
+    RecoveryResult,
+    ReviewSession,
+    WorkspaceCommit,
+    validate_handoff_model,
+)
+from recheck.control.harness import (
+    DeterministicHarnessRegistry,
+    SimulatedHarnessAdapter,
+    default_capability,
+)
+from recheck.control.models import (
+    CONTROL_COMMANDS,
+    HARNESS_NAMES,
+    ControlReceipt,
+    CorruptionAudit,
+    HarnessCapabilities,
+    RunIdentity,
+    WorkspaceDiff,
+    WorkspaceDiffEntry,
+    WorkspaceFileEntry,
+    WorkspaceSnapshot,
+)
+from recheck.control.workspace import (
+    Workspace,
+    assert_no_case_conflicts,
+    compute_diff,
+    detect_case_conflicts,
+    validate_workspace_rel_path,
+    verify_diff_ref,
+    verify_snapshot_ref,
+)
+
+__all__ = [
+    "ActorSession",
+    "CONTROL_COMMANDS",
+    "ControlController",
+    "ControlReceipt",
+    "Controller",
+    "CorruptionAudit",
+    "DeterministicHarnessRegistry",
+    "HARNESS_NAMES",
+    "HarnessCapabilities",
+    "HarnessRegistry",
+    "PreparedToolCall",
+    "RecoveryResult",
+    "ReviewSession",
+    "RunIdentity",
+    "SimulatedHarnessAdapter",
+    "Workspace",
+    "WorkspaceCommit",
+    "WorkspaceDiff",
+    "WorkspaceDiffEntry",
+    "WorkspaceFileEntry",
+    "WorkspaceSnapshot",
+    "assert_no_case_conflicts",
+    "compute_diff",
+    "default_capability",
+    "detect_case_conflicts",
+    "validate_handoff_model",
+    "validate_workspace_rel_path",
+    "verify_diff_ref",
+    "verify_snapshot_ref",
+]

@@ -17,6 +17,7 @@ from recheck.core.lease import Lease, LeaseToken
 from recheck.core.models import (
     BudgetState,
     CommitResult,
+    ControlEventCommit,
     ExternalOutcome,
     OperationRecord,
     OperationRun,
@@ -133,7 +134,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
     """,
     """
     CREATE TABLE IF NOT EXISTS operations (
-        operation_id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL,
         experiment_id TEXT NOT NULL,
         branch_id TEXT NOT NULL,
         episode_id TEXT NOT NULL,
@@ -141,7 +142,8 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         reserved_cost INTEGER NOT NULL,
         canonical_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (experiment_id, branch_id, episode_id, operation_id)
     )
     """,
     """
@@ -732,7 +734,7 @@ class Ledger:
             "operation_id, experiment_id, branch_id, episode_id, status, reserved_cost, "
             "canonical_json, created_at, updated_at"
             ") VALUES (?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(operation_id) DO UPDATE SET "
+            "ON CONFLICT(experiment_id, branch_id, episode_id, operation_id) DO UPDATE SET "
             "status=excluded.status, reserved_cost=excluded.reserved_cost, "
             "canonical_json=excluded.canonical_json, updated_at=excluded.updated_at",
             (
@@ -746,11 +748,24 @@ class Ledger:
             ),
         )
 
-    def _load_operation(self, conn: sqlite3.Connection, operation_id: str) -> OperationRecord | None:
-        row = conn.execute(
-            "SELECT canonical_json FROM operations WHERE operation_id=?",
-            (operation_id,),
-        ).fetchone()
+    def _load_operation(
+        self,
+        conn: sqlite3.Connection,
+        operation_id: str,
+        scope: tuple[str, str, str] | None = None,
+    ) -> OperationRecord | None:
+        if scope is not None:
+            row = conn.execute(
+                "SELECT canonical_json FROM operations "
+                "WHERE experiment_id=? AND branch_id=? AND episode_id=? AND operation_id=?",
+                (*self._scope_params(scope), operation_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT canonical_json FROM operations WHERE operation_id=? "
+                "ORDER BY created_at, experiment_id, branch_id, episode_id LIMIT 1",
+                (operation_id,),
+            ).fetchone()
         if row is None:
             return None
         return OperationRecord.from_dict(json.loads(row["canonical_json"]))
@@ -1369,7 +1384,7 @@ class Ledger:
                 replayed = True
             else:
                 self._assert_version(conn, scope, expected_version)
-                existing_op = self._load_operation(conn, operation_id)
+                existing_op = self._load_operation(conn, operation_id, scope)
                 if existing_op is not None:
                     raise ProtocolError(
                         ProtocolErrorCode.OPERATION_EXISTS,
@@ -1535,17 +1550,18 @@ class Ledger:
                 replayed = True
             else:
                 self._assert_version(conn, scope, expected_version)
-                operation = self._load_operation(conn, operation_id)
+                operation = self._load_operation(conn, operation_id, scope)
                 if operation is None:
+                    other = self._load_operation(conn, operation_id)
+                    if other is not None:
+                        raise ProtocolError(
+                            ProtocolErrorCode.INVALID_TRANSITION,
+                            "Operation belongs to a different scope",
+                        )
                     raise ProtocolError(
                         ProtocolErrorCode.OPERATION_NOT_FOUND,
                         f"Operation {operation_id!r} does not exist",
                         details={"operation_id": operation_id},
-                    )
-                if operation.experiment_id != scope[0] or operation.branch_id != scope[1] or operation.episode_id != scope[2]:
-                    raise ProtocolError(
-                        ProtocolErrorCode.INVALID_TRANSITION,
-                        "Operation belongs to a different scope",
                     )
                 if operation.status == "outcome_unknown":
                     raise ProtocolError(
@@ -1713,15 +1729,19 @@ class Ledger:
                 replayed = True
             else:
                 self._assert_version(conn, scope, expected_version)
-                operation = self._load_operation(conn, operation_id)
+                operation = self._load_operation(conn, operation_id, scope)
                 if operation is None:
+                    other = self._load_operation(conn, operation_id)
+                    if other is not None:
+                        raise ProtocolError(
+                            ProtocolErrorCode.INVALID_TRANSITION,
+                            "Operation belongs to a different scope",
+                        )
                     raise ProtocolError(
                         ProtocolErrorCode.OPERATION_NOT_FOUND,
                         f"Operation {operation_id!r} does not exist",
                         details={"operation_id": operation_id},
                     )
-                if operation.experiment_id != scope[0] or operation.branch_id != scope[1] or operation.episode_id != scope[2]:
-                    raise ProtocolError(ProtocolErrorCode.INVALID_TRANSITION, "Operation belongs to a different scope")
                 if operation.status not in ("outcome_unknown", "dispatched"):
                     raise ProtocolError(
                         ProtocolErrorCode.INVALID_TRANSITION,
@@ -1973,6 +1993,338 @@ class Ledger:
         )
 
     # ------------------------------------------------------------------
+    # P3.1 control-plane additive helpers (no active-writer lease required)
+    # ------------------------------------------------------------------
+
+    def _append_control_event_in_tx(
+        self,
+        conn: sqlite3.Connection,
+        scope: tuple[str, str, str],
+        *,
+        actor: str,
+        epoch: int,
+        kind: str,
+        idempotency_key: str,
+        payload: dict[str, Any],
+        expected_version: int | None = None,
+        object_payloads: tuple[bytes, ...] = (),
+        now: dt.datetime | None = None,
+    ) -> ControlEventCommit:
+        _require_non_empty_str(actor, "actor")
+        _require_non_empty_str(kind, "kind")
+        _require_non_empty_str(idempotency_key, "idempotency_key")
+        _require_int(epoch, "epoch", minimum=0)
+        if not isinstance(payload, dict):
+            raise ProtocolError(ProtocolErrorCode.INVALID_VALUE, "Control event payload must be an object")
+        if expected_version is None:
+            expected_version = self._get_version(conn, scope)
+        else:
+            _require_int(expected_version, "expected_version", minimum=0)
+        now_dt = self._now() if now is None else now
+        now_str = format_utc_rfc3339(now_dt)
+
+        refs: list[ObjectRef] = []
+        ref_material: list[tuple[ObjectRef, bytes]] = []
+        for raw in object_payloads:
+            if not isinstance(raw, (bytes, bytearray)):
+                raise ProtocolError(ProtocolErrorCode.INVALID_VALUE, "object_payloads must be bytes")
+            data = bytes(raw)
+            ref = self.objects.ref_for_bytes(data)
+            refs.append(ref)
+            ref_material.append((ref, data))
+
+        payload_copy = json.loads(canonical_json_str(payload))
+        payload_copy["ledger_action"] = "control_event"
+        if refs:
+            existing = payload_copy.get("object_digests")
+            digests = list(existing) if isinstance(existing, list) else []
+            for ref in refs:
+                if ref.digest not in digests:
+                    digests.append(ref.digest)
+            payload_copy["object_digests"] = sorted(digests)
+
+        event_id = f"evt_{secrets.token_hex(12)}"
+        event = self._append_event(
+            conn,
+            scope,
+            actor=actor,
+            epoch=epoch,
+            idempotency_key=idempotency_key,
+            expected_version=expected_version,
+            kind=kind,
+            payload=payload_copy,
+            payload_ref=None,
+            event_id=event_id,
+            created_at=now_dt,
+        )
+        for ref, data in ref_material:
+            self._register_object(conn, ref, now_str)
+            self.objects.put_bytes(data)
+        return ControlEventCommit(event=event, object_refs=tuple(refs))
+
+    def append_control_event(
+        self,
+        scope: Any,
+        *,
+        actor: str,
+        epoch: int,
+        kind: str,
+        idempotency_key: str,
+        payload: dict[str, Any],
+        expected_version: int | None = None,
+        object_payloads: tuple[bytes, ...] = (),
+        fault_hook: FaultHook | None = None,
+    ) -> ControlEventCommit:
+        normalized = self._normalize_scope(scope)
+        with self._write_tx() as conn:
+            commit = self._append_control_event_in_tx(
+                conn,
+                normalized,
+                actor=actor,
+                epoch=epoch,
+                kind=kind,
+                idempotency_key=idempotency_key,
+                payload=payload,
+                expected_version=expected_version,
+                object_payloads=object_payloads,
+            )
+        self._fire_post_commit(fault_hook)
+        return commit
+
+    def _mark_dispatched_outcome_unknown_in_tx(
+        self,
+        conn: sqlite3.Connection,
+        scope: tuple[str, str, str],
+        *,
+        actor: str,
+        epoch: int,
+        reason: str,
+        now: dt.datetime | None = None,
+    ) -> list[OperationRecord]:
+        """Mark all currently-dispatched operations in scope as outcome_unknown without releasing reservations."""
+        now_dt = self._now() if now is None else now
+        now_str = format_utc_rfc3339(now_dt)
+        rows = conn.execute(
+            "SELECT canonical_json FROM operations "
+            "WHERE experiment_id=? AND branch_id=? AND episode_id=? AND status='dispatched' "
+            "ORDER BY operation_id",
+            self._scope_params(scope),
+        ).fetchall()
+        updated: list[OperationRecord] = []
+        for row in rows:
+            operation = OperationRecord.from_dict(json.loads(row["canonical_json"]))
+            budget = self._require_budget(conn, scope)
+            current_receipt = self._load_receipt_row(conn, operation.receipt_id)
+            receipt_raw = current_receipt.to_canonical_dict()
+            receipt_raw.update(
+                {
+                    "status": "outcome_unknown",
+                    "cost": operation.cost,
+                    "budget_remaining": budget.available,
+                    "applied_at": None,
+                }
+            )
+            receipt = parse_core_model("Receipt", receipt_raw)
+            assert isinstance(receipt, Receipt)
+            verification = {"reason": reason, "reconciled_at": now_str, "reconciled_by": actor}
+            updated_op = OperationRecord(
+                operation_id=operation.operation_id,
+                experiment_id=operation.experiment_id,
+                branch_id=operation.branch_id,
+                episode_id=operation.episode_id,
+                actor=operation.actor,
+                epoch=operation.epoch,
+                tool_name=operation.tool_name,
+                idempotency_key=operation.idempotency_key,
+                input_hash=operation.input_hash,
+                cost=operation.cost,
+                reserved_cost=operation.reserved_cost,
+                status="outcome_unknown",
+                receipt_id=operation.receipt_id,
+                output_hash=operation.output_hash,
+                output_ref=operation.output_ref,
+                error_code=operation.error_code,
+                request_payload_hash=operation.request_payload_hash,
+                object_digest=operation.object_digest,
+                verification=verification,
+                created_at=operation.created_at,
+                updated_at=now_str,
+            )
+            current_version = self._get_version(conn, scope)
+            payload_obj = {
+                "ledger_action": "operation_marked_outcome_unknown",
+                "receipt": receipt.to_canonical_dict(),
+                "operation": updated_op.to_dict(),
+                "budget": budget.snapshot(),
+                "object_digest": None,
+                "request_payload": None,
+                "request_payload_hash": None,
+                "verification": verification,
+            }
+            event_id = f"evt_{secrets.token_hex(12)}"
+            self._append_event(
+                conn,
+                scope,
+                actor=actor,
+                epoch=epoch,
+                idempotency_key=f"control:{reason}:outcome_unknown:{operation.operation_id}",
+                expected_version=current_version,
+                kind="receipt_recorded",
+                payload=payload_obj,
+                payload_ref=None,
+                event_id=event_id,
+                created_at=now_dt,
+            )
+            self._store_operation(conn, scope, updated_op)
+            self._store_receipt(conn, scope, receipt, canonical_hash({"reconcile": operation.operation_id, "reason": reason}))
+            updated.append(updated_op)
+        return updated
+
+    def fork_import_operation(
+        self,
+        token: LeaseToken,
+        *,
+        source_operation: OperationRecord,
+        status: Literal["dispatched", "outcome_unknown"],
+        idempotency_key: str,
+        expected_version: int,
+        fork_note: str = "",
+    ) -> CommitResult:
+        """Clone an unresolved operation into a new branch scope, reserving its cost there."""
+        if not isinstance(token, LeaseToken):
+            raise ProtocolError(ProtocolErrorCode.LEASE_NOT_HELD, "A valid LeaseToken is required")
+        if status not in ("dispatched", "outcome_unknown"):
+            raise ProtocolError(ProtocolErrorCode.INVALID_VALUE, f"Unsupported fork operation status: {status!r}")
+        _require_non_empty_str(idempotency_key, "idempotency_key")
+        expected_version = _require_int(expected_version, "expected_version", minimum=0)
+        cost = _require_int(source_operation.cost, "cost", minimum=0)
+        scope = token.scope
+        fingerprint = canonical_hash(
+            {
+                "kind": "fork_operation",
+                "experiment_id": scope[0],
+                "branch_id": scope[1],
+                "episode_id": scope[2],
+                "operation_id": source_operation.operation_id,
+                "status": status,
+                "cost": cost,
+                "actor": token.owner,
+            }
+        )
+        now = self._now()
+        now_str = format_utc_rfc3339(now)
+        result: CommitResult | None = None
+        replayed = False
+        with self._write_tx() as conn:
+            self._require_lease(conn, token, float(self._clock()))
+            replay = self._lookup_idempotency(conn, scope, idempotency_key, fingerprint)
+            if replay is not None:
+                result = replay
+                replayed = True
+            else:
+                self._assert_version(conn, scope, expected_version)
+                if self._load_operation(conn, source_operation.operation_id, scope) is not None:
+                    raise ProtocolError(
+                        ProtocolErrorCode.OPERATION_EXISTS,
+                        f"Operation {source_operation.operation_id!r} already exists in target scope",
+                    )
+                budget = self._require_budget(conn, scope)
+                if budget.available < cost:
+                    raise ProtocolError(
+                        ProtocolErrorCode.BUDGET_EXCEEDED,
+                        f"Insufficient budget to inherit reserved cost {cost}",
+                    )
+                receipt_id = f"rcpt_{secrets.token_hex(12)}"
+                event_id = f"evt_{secrets.token_hex(12)}"
+                receipt_status = "received" if status == "dispatched" else "outcome_unknown"
+                raw_receipt = {
+                    "schema_version": "1.0.0",
+                    "receipt_id": receipt_id,
+                    "operation_id": source_operation.operation_id,
+                    "idempotency_key": idempotency_key,
+                    "tool_name": source_operation.tool_name,
+                    "actor": token.owner,
+                    "epoch": token.epoch,
+                    "status": receipt_status,
+                    "cost": cost,
+                    "budget_remaining": budget.available - cost,
+                    "input_hash": source_operation.input_hash,
+                    "output_hash": source_operation.output_hash,
+                    "output_ref": source_operation.output_ref,
+                    "error_code": source_operation.error_code,
+                    "created_at": now_str,
+                    "applied_at": None,
+                }
+                receipt = parse_core_model("Receipt", raw_receipt)
+                assert isinstance(receipt, Receipt)
+                verification = {"forked": True, "fork_note": fork_note, "forked_at": now_str}
+                operation = OperationRecord(
+                    operation_id=source_operation.operation_id,
+                    experiment_id=scope[0],
+                    branch_id=scope[1],
+                    episode_id=scope[2],
+                    actor=token.owner,
+                    epoch=token.epoch,
+                    tool_name=source_operation.tool_name,
+                    idempotency_key=idempotency_key,
+                    input_hash=source_operation.input_hash,
+                    cost=cost,
+                    reserved_cost=cost,
+                    status=status,
+                    receipt_id=receipt_id,
+                    output_hash=source_operation.output_hash,
+                    output_ref=source_operation.output_ref,
+                    error_code=source_operation.error_code,
+                    request_payload_hash=source_operation.request_payload_hash,
+                    object_digest=source_operation.object_digest,
+                    verification=verification,
+                    created_at=now_str,
+                    updated_at=now_str,
+                )
+                budget = self._reserve_budget(conn, scope, cost)
+                self._store_operation(conn, scope, operation)
+                self._store_receipt(conn, scope, receipt, fingerprint)
+                ledger_action = "operation_dispatched" if status == "dispatched" else "operation_marked_outcome_unknown"
+                payload_obj = {
+                    "ledger_action": ledger_action,
+                    "receipt": receipt.to_canonical_dict(),
+                    "operation": operation.to_dict(),
+                    "budget": budget.snapshot(),
+                    "object_digest": operation.object_digest,
+                    "request_payload": None,
+                    "request_payload_hash": None,
+                    "verification": verification,
+                }
+                event = self._append_event(
+                    conn,
+                    scope,
+                    actor=token.owner,
+                    epoch=token.epoch,
+                    idempotency_key=idempotency_key,
+                    expected_version=expected_version,
+                    kind="receipt_recorded",
+                    payload=payload_obj,
+                    payload_ref=None,
+                    event_id=event_id,
+                    created_at=now,
+                )
+                response = self._response_dict("fork_operation", event, receipt, operation)
+                self._store_idempotency(
+                    conn,
+                    scope,
+                    idempotency_key,
+                    fingerprint,
+                    response,
+                    receipt_id=receipt.receipt_id,
+                    operation_id=operation.operation_id,
+                    event_id=event.event_id,
+                    created_at=now_str,
+                )
+                result = CommitResult(event=event, receipt=receipt, operation=operation, replayed=False)
+        assert result is not None
+        return result
+
+    # ------------------------------------------------------------------
     # Read queries
     # ------------------------------------------------------------------
 
@@ -1993,6 +2345,12 @@ class Ledger:
         _require_non_empty_str(operation_id, "operation_id")
         with self._read_tx() as conn:
             return self._load_operation(conn, operation_id)
+
+    def get_operation_in_scope(self, scope: Any, operation_id: str) -> OperationRecord | None:
+        normalized = self._normalize_scope(scope)
+        _require_non_empty_str(operation_id, "operation_id")
+        with self._read_tx() as conn:
+            return self._load_operation(conn, operation_id, normalized)
 
     def get_receipt(self, scope: Any, idempotency_key: str) -> Receipt | None:
         normalized = self._normalize_scope(scope)

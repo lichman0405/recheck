@@ -220,6 +220,14 @@ class RecoveryReport:
 
 
 @dataclass(frozen=True)
+class ControlEventCommit:
+    """Result of appending an authoritative control-plane event."""
+
+    event: Event
+    object_refs: tuple[Any, ...] = ()
+
+
+@dataclass(frozen=True)
 class StateViewResult:
     view: dict[str, Any]
     canonical_json: str

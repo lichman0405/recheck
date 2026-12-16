@@ -13,6 +13,216 @@ from recheck.protocol.compat import parse_core_model
 from recheck.protocol.errors import ProtocolError
 from recheck.protocol.models import CORE_MODEL_MAP
 from recheck.protocol.schemas import export_schemas
+from recheck.control import ControlController, DeterministicHarnessRegistry, RunIdentity
+from recheck.protocol.canonical import canonical_json_str, format_utc_rfc3339
+import datetime as _dt
+
+
+def _add_control_scope_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--root", type=Path, required=True, help="Ledger/control root directory.")
+    parser.add_argument("--experiment", required=True, help="Experiment id.")
+    parser.add_argument("--branch", required=True, help="Branch id.")
+    parser.add_argument("--episode", required=True, help="Episode id.")
+    parser.add_argument(
+        "--no-realtime-inject",
+        action="store_true",
+        help="Configure deterministic simulated harnesses without realtime inject capability.",
+    )
+
+
+def _build_control_parser(subparsers: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
+    ctrl_parser = subparsers.add_parser(
+        "control",
+        help="P3.1 takeover control commands (pause/inspect/inject/review/takeover/resume/fork).",
+    )
+    ctrl_sub = ctrl_parser.add_subparsers(dest="control_command", required=True)
+
+    init_p = ctrl_sub.add_parser("init", help="Initialize a controlled scope.")
+    _add_control_scope_args(init_p)
+    init_p.add_argument("--actor", required=True)
+    init_p.add_argument("--harness", choices=("claude", "codex", "pi"), required=True)
+    init_p.add_argument("--goal", required=True)
+    init_p.add_argument("--budget", type=int, required=True)
+    init_p.add_argument("--files-json", default=None, help="JSON object mapping relative paths to string contents.")
+    init_p.add_argument("--identity-json", default=None, help="JSON object for RunIdentity preconditions.")
+
+    pause_p = ctrl_sub.add_parser("pause", help="Pause execution, increment epoch, revoke lease.")
+    _add_control_scope_args(pause_p)
+    pause_p.add_argument("--actor", required=True)
+    pause_p.add_argument("--idempotency-key", required=True)
+    pause_p.add_argument("--reason", default="")
+
+    inspect_p = ctrl_sub.add_parser("inspect", help="Read-only authoritative state view.")
+    _add_control_scope_args(inspect_p)
+    inspect_p.add_argument("--actor", default="control:inspect")
+    inspect_p.add_argument("--idempotency-key", default=None)
+
+    inject_p = ctrl_sub.add_parser("inject", help="Inject a message (realtime or degraded restart).")
+    _add_control_scope_args(inject_p)
+    inject_p.add_argument("--actor", required=True)
+    inject_p.add_argument("--idempotency-key", required=True)
+    inject_p.add_argument("--message-id", required=True)
+    inject_p.add_argument("--message", required=True)
+    inject_p.add_argument("--target-actor", default=None)
+
+    review_p = ctrl_sub.add_parser("review", help="Start a read-only review session.")
+    _add_control_scope_args(review_p)
+    review_p.add_argument("--actor", required=True)
+    review_p.add_argument("--idempotency-key", required=True)
+    review_p.add_argument("--reviewer", default=None)
+    review_p.add_argument("--cursor", type=int, default=None)
+
+    takeover_p = ctrl_sub.add_parser("takeover", help="Hand off active execution to another actor/harness.")
+    _add_control_scope_args(takeover_p)
+    takeover_p.add_argument("--actor", required=True)
+    takeover_p.add_argument("--target-actor", required=True)
+    takeover_p.add_argument("--target-harness", choices=("claude", "codex", "pi"), required=True)
+    takeover_p.add_argument("--idempotency-key", required=True)
+    takeover_p.add_argument("--reason", default="")
+
+    resume_p = ctrl_sub.add_parser("resume", help="Resume paused scope after strict identity preflight.")
+    _add_control_scope_args(resume_p)
+    resume_p.add_argument("--actor", required=True)
+    resume_p.add_argument("--harness", choices=("claude", "codex", "pi"), required=True)
+    resume_p.add_argument("--idempotency-key", required=True)
+    resume_p.add_argument("--identity-json", default=None)
+    resume_p.add_argument("--task-data-hash", default=None)
+    resume_p.add_argument("--task-config-hash", default=None)
+    resume_p.add_argument("--grading-policy-version", default=None)
+    resume_p.add_argument("--tool-versions-json", default=None)
+    resume_p.add_argument("--run-identity", default=None)
+
+    fork_p = ctrl_sub.add_parser("fork", help="Fork a new isolated branch from an event cursor.")
+    _add_control_scope_args(fork_p)
+    fork_p.add_argument("--actor", required=True)
+    fork_p.add_argument("--new-branch", required=True)
+    fork_p.add_argument("--cursor", type=int, required=True)
+    fork_p.add_argument("--idempotency-key", required=True)
+    fork_p.add_argument("--new-actor", default=None)
+    fork_p.add_argument("--harness", choices=("claude", "codex", "pi"), default=None)
+
+
+def _run_control_command(args: argparse.Namespace) -> int:
+    registry = DeterministicHarnessRegistry(realtime_inject=not getattr(args, "no_realtime_inject", False))
+    scope = (args.experiment, args.branch, args.episode)
+    try:
+        with ControlController(args.root, registry=registry) as controller:
+            cmd = args.control_command
+            if cmd == "init":
+                files: dict[str, bytes | str] | None = None
+                if args.files_json:
+                    files = json.loads(args.files_json)
+                identity = json.loads(args.identity_json) if args.identity_json else None
+                session = controller.initialize_scope(
+                    args.experiment,
+                    args.branch,
+                    args.episode,
+                    actor=args.actor,
+                    harness=args.harness,
+                    goal=args.goal,
+                    budget=args.budget,
+                    workspace_files=files,
+                    identity=identity,
+                )
+                view = controller.inspect(scope)
+                payload = {
+                    "ok": True,
+                    "command": "init",
+                    "scope": list(scope),
+                    "epoch": view["epoch"],
+                    "budget": view["budget"],
+                    "workspace_dir": view["workspace_dir"],
+                    "harness": args.harness,
+                    "actor": args.actor,
+                }
+                print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
+                return 0
+            if cmd == "pause":
+                receipt = controller.pause(
+                    scope, actor=args.actor, idempotency_key=args.idempotency_key, reason=args.reason
+                )
+                print(receipt.to_canonical_json())
+                return 0 if receipt.status == "applied" else 1
+            if cmd == "inspect":
+                view = controller.inspect(
+                    scope, actor=args.actor, idempotency_key=args.idempotency_key
+                )
+                print(json.dumps(view, indent=2, sort_keys=True, ensure_ascii=False))
+                return 0
+            if cmd == "inject":
+                receipt = controller.inject(
+                    scope,
+                    actor=args.actor,
+                    idempotency_key=args.idempotency_key,
+                    message_id=args.message_id,
+                    message=args.message,
+                    target_actor=args.target_actor,
+                )
+                print(receipt.to_canonical_json())
+                return 0 if receipt.status == "applied" else 1
+            if cmd == "review":
+                session = controller.review(
+                    scope,
+                    actor=args.actor,
+                    idempotency_key=args.idempotency_key,
+                    reviewer=args.reviewer,
+                    cursor=args.cursor,
+                )
+                payload = session.receipt.to_canonical_dict()
+                payload["session_id"] = session.session_id
+                payload["event_cursor"] = session.event_cursor
+                payload["read_only"] = True
+                print(canonical_json_str(payload))
+                return 0 if session.receipt.status == "applied" else 1
+            if cmd == "takeover":
+                receipt = controller.takeover(
+                    scope,
+                    actor=args.actor,
+                    target_actor=args.target_actor,
+                    target_harness=args.target_harness,
+                    idempotency_key=args.idempotency_key,
+                    reason=args.reason,
+                )
+                print(receipt.to_canonical_json())
+                return 0 if receipt.status == "applied" else 1
+            if cmd == "resume":
+                identity = None
+                if args.identity_json:
+                    identity = json.loads(args.identity_json)
+                tool_versions = json.loads(args.tool_versions_json) if args.tool_versions_json else None
+                receipt = controller.resume(
+                    scope,
+                    actor=args.actor,
+                    harness=args.harness,
+                    idempotency_key=args.idempotency_key,
+                    identity=identity,
+                    task_data_hash=args.task_data_hash,
+                    task_config_hash=args.task_config_hash,
+                    grading_policy_version=args.grading_policy_version,
+                    tool_versions=tool_versions,
+                    run_identity=args.run_identity,
+                )
+                print(receipt.to_canonical_json())
+                return 0 if receipt.status == "applied" else 1
+            if cmd == "fork":
+                receipt = controller.fork(
+                    scope,
+                    actor=args.actor,
+                    new_branch_id=args.new_branch,
+                    cursor=args.cursor,
+                    idempotency_key=args.idempotency_key,
+                    new_actor=args.new_actor,
+                    harness=args.harness,
+                )
+                print(receipt.to_canonical_json())
+                return 0 if receipt.status == "applied" else 1
+    except ProtocolError as exc:
+        print(json.dumps({"ok": False, **exc.to_dict()}, ensure_ascii=False, sort_keys=True))
+        return 2
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 2
+    return 2
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -68,6 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     val_parser.add_argument("model", choices=sorted(CORE_MODEL_MAP), help="Core model name.")
     val_parser.add_argument("file", type=Path, help="Path to JSON file to validate.")
+
+    _build_control_parser(subparsers)
     return parser
 
 
@@ -91,6 +303,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(format_doctor_human(report))
         return report.exit_code
+
+    if args.command == "control":
+        return _run_control_command(args)
 
     if args.command == "schema" and args.schema_command == "export":
         digests = export_schemas(args.out_dir)

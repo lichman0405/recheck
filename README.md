@@ -112,3 +112,38 @@ uv run --offline pytest -m "not verifiers" -ra
 # uv pip install --offline "$RECHECK_VERIFIERS_WHEEL" -e . pytest pytest-asyncio
 # /tmp/venv/bin/python -m pytest -ra
 ```
+
+## Takeover Control & Portable Snapshots (P3.1)
+
+`recheck.control` implements the independent takeover control plane persisted
+on the P1.1 SQLite WAL `Ledger` + `ObjectStore`:
+
+- seven control commands with persisted structured receipts, idempotent
+  replay/conflict detection, and `received -> applied|failed` transitions:
+  `pause`, `inspect`, `inject`, `review`, `takeover`, `resume`, `fork`;
+- Python API (`ControlController`) and `recheck control <command>` CLI;
+- unified `HarnessCapabilities` declarations for deterministic simulated
+  `claude` / `codex` / `pi` adapters, including both realtime-inject and
+  no-realtime-inject profiles;
+- strict lease/epoch/budget/retry semantics: `pause` / `takeover` / degraded
+  `inject` increment epoch and revoke old writers; realtime `inject` stays in
+  session without epoch change and dedupes by `message_id` / idempotency key;
+  read-only `review` and `inspect` never steal the lease or increment epoch;
+  `resume` checks task data/config hashes, grading policy version, tool
+  versions and run identity and never resets budget/retry; `fork` creates an
+  isolated branch from an event cursor with inherited committed state, budget,
+  retry count and pending operations;
+- portable content-hash workspace snapshots/diffs archived in `ObjectStore`
+  and embedded in strictly P0.2-schema-validated `Handoff` packages, with path
+  escape / case-collision protection and corrupt snapshot/handoff detection,
+  audit events, and consistent-checkpoint fallback that preserves budget,
+  retry count and pending operations;
+- deterministic 9 directed handoffs x 4 fault classes = 36-case matrix tests
+  (`tests/test_handoff_matrix.py`) plus cross-process persistence tests.
+
+See `docs/TAKEOVER_CONTROL_V1.md` for the normative contract.
+
+```bash
+uv run --offline pytest -m "not verifiers" -ra
+uv run --offline recheck control --help
+```

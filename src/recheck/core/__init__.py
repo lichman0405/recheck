@@ -32,6 +32,7 @@ from recheck.core.ledger import Ledger
 from recheck.core.models import (
     BudgetState,
     CommitResult,
+    ControlEventCommit,
     ExternalOutcome,
     OperationRecord,
     OperationRun,
@@ -71,6 +72,7 @@ __all__ = [
     "VISIBILITIES",
     "BudgetState",
     "CommitResult",
+    "ControlEventCommit",
     "DependencyGraph",
     "ExternalOutcome",
     "GraphEvent",

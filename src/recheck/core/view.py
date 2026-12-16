@@ -19,6 +19,7 @@ KNOWN_LEDGER_ACTIONS = frozenset(
         "operation_resolved",
         "operation_marked_outcome_unknown",
         "operation_verified",
+        "control_event",
     }
 )
 
@@ -106,6 +107,15 @@ def apply_event_to_view(view: dict[str, Any], event: Event) -> dict[str, Any]:
     if object_digest:
         if object_digest not in view["objects"]:
             view["objects"].append(object_digest)
+            view["objects"].sort()
+    object_digests = payload.get("object_digests")
+    if isinstance(object_digests, list):
+        changed = False
+        for digest in object_digests:
+            if isinstance(digest, str) and digest and digest not in view["objects"]:
+                view["objects"].append(digest)
+                changed = True
+        if changed:
             view["objects"].sort()
     return view
 
