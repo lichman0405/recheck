@@ -28,7 +28,7 @@ from recheck.control import (
 )
 from recheck.core.objects import ObjectStore
 from recheck.protocol import ProtocolError, ProtocolErrorCode, validate_against_schema
-from recheck.protocol.canonical import canonical_hash
+from recheck.protocol.canonical import canonical_hash, canonical_json_str
 
 HASH_A = "sha256:" + "a" * 64
 
@@ -1243,3 +1243,271 @@ def test_control_cli_subcommands_offline_and_persistent(tmp_path: Path) -> None:
         fork_view = reopened.inspect(("e-cli", "cli-fork", "ep"))
         assert fork_view["active_writer"] == "user"
         assert fork_view["budget"]["remaining"] == 5
+
+
+# ---------------------------------------------------------------------------
+# P3.1 review 01 regression tests (4 blocking defects)
+# ---------------------------------------------------------------------------
+
+
+def test_recover_handoff_rejects_cross_scope_handoff_injection(tmp_path: Path) -> None:
+    controller = _controller(tmp_path)
+    try:
+        scope_a = ("exp-cross-a", "main", "ep")
+        scope_b = ("exp-cross-b", "main", "ep")
+        session_a = controller.initialize_scope(
+            *scope_a, actor="wa", harness="claude", goal="a", budget=5,
+            workspace_files={"base.txt": "base-a"},
+        )
+        session_a.write_file("secret_a.txt", "TOP-SECRET-A")
+        session_a.commit_workspace("commit-a")
+        takeover_a = controller.takeover(
+            scope_a, actor="op", target_actor="wa2", target_harness="codex", idempotency_key="tk-a"
+        )
+        assert takeover_a.status == "applied"
+        handoff_a_id = takeover_a.detail["handoff_id"]
+
+        session_b = controller.initialize_scope(
+            *scope_b, actor="wb", harness="claude", goal="b", budget=5,
+            workspace_files={"base.txt": "base-b"},
+        )
+        session_b.write_file("own_b.txt", "own-b-content")
+        session_b.commit_workspace("commit-b")
+        before_b = controller.inspect(scope_b, idempotency_key="cross-b-before")
+
+        # Row-scope mismatch: reject immediately, never fall back or inject cross-branch state.
+        with pytest.raises(ProtocolError) as exc_cross:
+            controller.recover_handoff(scope_b, handoff_a_id, actor="wb2", harness="codex")
+        assert exc_cross.value.code == ProtocolErrorCode.HANDOFF_CORRUPT
+        with pytest.raises(ProtocolError) as exc_load_scope:
+            controller.load_handoff(handoff_a_id, scope=scope_b)
+        assert exc_load_scope.value.code == ProtocolErrorCode.HANDOFF_CORRUPT
+
+        after_b = controller.inspect(scope_b, idempotency_key="cross-b-after")
+        assert after_b["epoch"] == before_b["epoch"]
+        assert after_b["active_writer"] == "wb"
+        assert after_b["event_cursor"] == before_b["event_cursor"]
+        assert controller.inspect(scope_b)["corruption_audit"] == []
+        ws_b = Workspace(Path(after_b["workspace_dir"]))
+        assert sorted(ws_b.list_files()) == ["base.txt", "own_b.txt"]
+        assert ws_b.read_bytes("own_b.txt") == b"own-b-content"
+        assert "secret_a.txt" not in ws_b.list_files()
+
+        # Deserialized Handoff scope mismatch with a matching stored row must also be rejected.
+        takeover_b = controller.takeover(
+            scope_b, actor="op", target_actor="wb2", target_harness="codex", idempotency_key="tk-b"
+        )
+        handoff_b_id = takeover_b.detail["handoff_id"]
+        row_b = controller.store.get_handoff(handoff_b_id)
+        assert row_b is not None
+        raw_b = controller.load_handoff(handoff_b_id).to_canonical_dict()
+        raw_b["branch_id"] = "other-branch"
+        mismatched_bytes = canonical_json_str(raw_b).encode("utf-8")
+        mismatched_ref = controller.ledger.objects.put_bytes(mismatched_bytes)
+        with controller.ledger._write_tx() as conn:
+            conn.execute(
+                "UPDATE control_handoffs SET object_ref=?, object_digest=?, handoff_json=? "
+                "WHERE handoff_id=?",
+                (
+                    mismatched_ref.rel_path,
+                    mismatched_ref.digest,
+                    canonical_json_str(raw_b),
+                    handoff_b_id,
+                ),
+            )
+        before_mismatch = controller.inspect(scope_b, idempotency_key="cross-b-mismatch-before")
+        with pytest.raises(ProtocolError) as exc_obj_scope:
+            controller.recover_handoff(scope_b, handoff_b_id, actor="wb3", harness="pi")
+        assert exc_obj_scope.value.code == ProtocolErrorCode.HANDOFF_CORRUPT
+        after_mismatch = controller.inspect(scope_b, idempotency_key="cross-b-mismatch-after")
+        assert after_mismatch["epoch"] == before_mismatch["epoch"]
+        assert after_mismatch["event_cursor"] == before_mismatch["event_cursor"]
+        assert after_mismatch["corruption_audit"] == []
+        controller.ledger.assert_view_consistent()
+    finally:
+        controller.close()
+
+
+def test_corruption_fallback_repairs_committed_refs_and_allows_continuation(tmp_path: Path) -> None:
+    controller, scope, info, c1, _c2 = _setup_two_commits_handoff(tmp_path / "repair")
+    try:
+        handoff = controller.load_handoff(info["handoff_id"])
+        ref = handoff.workspace_snapshot_ref
+        hexd = ref.split("/")[1] + ref.split("/")[2]
+        (tmp_path / "repair" / "store" / "objects" / hexd[:2] / hexd[2:]).write_bytes(b'{"tampered":')
+        recovery = controller.recover_handoff(scope, info["handoff_id"], actor="w3", harness="pi")
+        assert recovery.corruption_detected is True
+        assert recovery.corruption_kind == "workspace_snapshot"
+        assert recovery.applied_snapshot_ref == c1.snapshot_ref
+
+        view = controller.inspect(scope, idempotency_key="after-repair-inspect")
+        assert view["workspace_snapshot_ref"] == recovery.applied_snapshot_ref
+        assert view["workspace_snapshot_digest"] == recovery.applied_snapshot_digest
+        assert view["workspace_snapshot_ref"] == c1.snapshot_ref
+        assert view["workspace_diff_ref"] is not None
+        repaired_diff = verify_diff_ref(view["workspace_diff_ref"], controller.ledger.objects)
+        assert {e.path: e.change for e in repaired_diff.entries} == {"a.txt": "added"}
+        # A recovery checkpoint was registered for the applied consistent snapshot.
+        checkpoints = controller.store.list_checkpoints(scope)
+        assert checkpoints[0]["workspace_snapshot_ref"] == recovery.applied_snapshot_ref
+        assert checkpoints[0]["workspace_snapshot_digest"] == recovery.applied_snapshot_digest
+        assert checkpoints[0]["note"].startswith("recover_handoff_fallback")
+        audit = view["corruption_audit"][0]
+        assert audit["detail"]["recovery_checkpoint_id"] == checkpoints[0]["checkpoint_id"]
+        assert audit["detail"]["applied_diff_ref"] == view["workspace_diff_ref"]
+
+        # The recovered segment can immediately continue with every control operation.
+        recovery.session.write_file("after-repair.txt", "ok")
+        commit = recovery.session.commit_workspace("after repair commit")
+        verify_snapshot_ref(commit.snapshot_ref, controller.ledger.objects)
+        verify_diff_ref(commit.diff_ref, controller.ledger.objects)
+        inject = controller.inject(
+            scope, actor="operator", idempotency_key="repair-inject",
+            message_id="repair-msg", message="continue",
+        )
+        assert inject.status == "applied"
+        pause = controller.pause(scope, actor="user", idempotency_key="repair-pause")
+        assert pause.status == "applied"
+        resume = controller.resume(
+            scope, actor="w3", harness="pi", idempotency_key="repair-resume"
+        )
+        assert resume.status == "applied"
+        takeover = controller.takeover(
+            scope, actor="user", target_actor="w4", target_harness="codex",
+            idempotency_key="repair-takeover",
+        )
+        assert takeover.status == "applied"
+        next_handoff = controller.load_handoff(takeover.detail["handoff_id"])
+        verify_snapshot_ref(next_handoff.workspace_snapshot_ref, controller.ledger.objects)
+        verify_diff_ref(next_handoff.workspace_diff_ref, controller.ledger.objects)
+        controller.ledger.assert_view_consistent()
+    finally:
+        controller.close()
+
+
+def test_recover_handoff_detects_corrupt_workspace_diff_variants(tmp_path: Path) -> None:
+    for variant in ("tamper", "delete", "bad_json_valid_hash"):
+        root = tmp_path / f"diff-{variant}"
+        controller, scope, info, _c1, c2 = _setup_two_commits_handoff(root)
+        try:
+            handoff = controller.load_handoff(info["handoff_id"])
+            diff_ref = handoff.workspace_diff_ref
+            assert diff_ref is not None
+            row = controller.store.get_handoff(info["handoff_id"])
+            assert row is not None
+            if variant == "tamper":
+                hexd = diff_ref.split("/")[1] + diff_ref.split("/")[2]
+                (root / "store" / "objects" / hexd[:2] / hexd[2:]).write_bytes(b"CORRUPT_DIFF")
+            elif variant == "delete":
+                hexd = diff_ref.split("/")[1] + diff_ref.split("/")[2]
+                (root / "store" / "objects" / hexd[:2] / hexd[2:]).unlink()
+            else:
+                bad_diff_ref = controller.ledger.objects.put_bytes(b"{not valid json")
+                raw = handoff.to_canonical_dict()
+                raw["workspace_diff_ref"] = bad_diff_ref.rel_path
+                new_handoff_bytes = canonical_json_str(raw).encode("utf-8")
+                new_handoff_ref = controller.ledger.objects.put_bytes(new_handoff_bytes)
+                with controller.ledger._write_tx() as conn:
+                    conn.execute(
+                        "UPDATE control_handoffs SET object_ref=?, object_digest=?, handoff_json=? "
+                        "WHERE handoff_id=?",
+                        (
+                            new_handoff_ref.rel_path,
+                            new_handoff_ref.digest,
+                            canonical_json_str(raw),
+                            info["handoff_id"],
+                        ),
+                    )
+                diff_ref = bad_diff_ref.rel_path
+            with pytest.raises(ProtocolError):
+                controller.verify_diff(diff_ref)
+            recovery = controller.recover_handoff(scope, info["handoff_id"], actor="w3", harness="codex")
+            assert recovery.corruption_detected is True
+            assert recovery.corruption_kind == "workspace_diff"
+            assert recovery.rejected_ref == diff_ref
+            assert recovery.audit_event_id is not None
+            view = controller.inspect(scope)
+            assert len(view["corruption_audit"]) == 1
+            assert view["corruption_audit"][0]["corruption_kind"] == "workspace_diff"
+            assert view["corruption_audit"][0]["rejected_ref"] == diff_ref
+            assert any(
+                (ev.payload or {}).get("control_action") == "corruption_detected"
+                and (ev.payload or {}).get("corruption_kind") == "workspace_diff"
+                for ev in controller.ledger.get_events(scope)
+            )
+            # Repaired committed diff is valid even though the handoff diff was corrupt.
+            verify_diff_ref(view["workspace_diff_ref"], controller.ledger.objects)
+            assert view["workspace_snapshot_ref"] == c2.snapshot_ref
+            controller.ledger.assert_view_consistent()
+        finally:
+            controller.close()
+
+
+@pytest.mark.parametrize("realtime", [True, False])
+@pytest.mark.parametrize("harness", ["claude", "codex", "pi"])
+def test_inject_same_message_id_different_content_conflict_both_paths(
+    tmp_path: Path, realtime: bool, harness: str
+) -> None:
+    controller = _controller(tmp_path, realtime=realtime)
+    try:
+        scope = ("exp-msg-conflict", "main", "ep")
+        session = controller.initialize_scope(
+            *scope, actor="w", harness=harness, goal="msg conflict", budget=6,
+            workspace_files={"base.txt": "base"},
+        )
+        session.write_file("committed.txt", "c1")
+        session.commit_workspace("c1")
+        first = controller.inject(
+            scope, actor="operator", idempotency_key="ik-1",
+            message_id="msg-1", message="hello",
+        )
+        assert first.status == "applied"
+        original_hash = canonical_hash({"message": "hello"})
+        before = controller.inspect(scope, idempotency_key="conflict-before")
+        assert before["epoch"] == first.epoch_after
+        messages_before = controller.adapter.session_messages(before["session_id"])
+
+        conflict = controller.inject(
+            scope, actor="operator", idempotency_key="ik-2",
+            message_id="msg-1", message="DIFFERENT",
+        )
+        assert conflict.status == "failed"
+        assert conflict.error_code == ProtocolErrorCode.IDEMPOTENCY_KEY_CONFLICT.value
+        assert conflict.effective_seq is None
+        assert conflict.detail["reason"] == "message_id_content_conflict"
+        persisted = controller.store.get_command_by_id(conflict.command_id)
+        assert persisted is not None
+        assert persisted["status"] == "failed"
+        assert persisted["error_code"] == ProtocolErrorCode.IDEMPOTENCY_KEY_CONFLICT.value
+
+        after = controller.inspect(scope, idempotency_key="conflict-after")
+        assert after["epoch"] == before["epoch"]
+        assert after["active_writer"] == before["active_writer"]
+        assert after["session_id"] == before["session_id"]
+        assert after["event_cursor"] == before["event_cursor"]
+        assert after["budget"] == before["budget"]
+        assert len(after["inject_messages"]) == 1
+        assert after["inject_messages"][0]["content_hash"] == original_hash
+        messages_after = controller.adapter.session_messages(after["session_id"])
+        assert len(messages_after) == len(messages_before)
+        assert all(m["content_hash"] != canonical_hash({"message": "DIFFERENT"}) for m in messages_after)
+        if realtime:
+            assert len(messages_after) == 1
+            assert messages_after[0]["content_hash"] == original_hash
+            assert messages_after[0]["message_id"] == "msg-1"
+
+        # Same message_id + same content still deduplicates to applied.
+        dedupe = controller.inject(
+            scope, actor="operator", idempotency_key="ik-3",
+            message_id="msg-1", message="hello",
+        )
+        assert dedupe.status == "applied"
+        assert dedupe.detail["deduplicated_by_message_id"] is True
+        assert dedupe.effective_seq == first.effective_seq
+        final = controller.inspect(scope, idempotency_key="conflict-final")
+        assert final["epoch"] == before["epoch"]
+        assert final["event_cursor"] == before["event_cursor"]
+        assert len(final["inject_messages"]) == 1
+        controller.ledger.assert_view_consistent()
+    finally:
+        controller.close()

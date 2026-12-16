@@ -262,7 +262,7 @@ class CorruptionAudit(StrictProtocolModel):
     experiment_id: str = Field(min_length=1)
     branch_id: str = Field(min_length=1)
     episode_id: str = Field(min_length=1)
-    corruption_kind: Literal["workspace_snapshot", "handoff_object"]
+    corruption_kind: Literal["workspace_snapshot", "handoff_object", "workspace_diff"]
     detected_reason: str = Field(min_length=1)
     rejected_ref: str | None = None
     fallback_checkpoint_id: str | None = None

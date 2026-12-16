@@ -2219,6 +2219,37 @@ class ControlController:
         if existing is None:
             return None
         existing_detail = json.loads(existing["detail_json"])
+        existing_content_hash = existing_detail.get("content_hash")
+        if existing_content_hash != content_hash:
+            # Same message_id with a different payload is an idempotency conflict, never a replay.
+            return self._finalize_command_conn(
+                conn,
+                command_id=command_id,
+                scope=scope,
+                idempotency_key=idempotency_key,
+                command=command,
+                status="failed",
+                effective_seq=None,
+                epoch_before=epoch,
+                epoch_after=epoch,
+                actor=actor,
+                target_actor=target_actor,
+                degraded_mode=False,
+                lost_uncommitted_note=None,
+                lost_uncommitted=[],
+                error_code=ProtocolErrorCode.IDEMPOTENCY_KEY_CONFLICT.value,
+                detail={
+                    "phase": "failed",
+                    "reason": "message_id_content_conflict",
+                    "message_id": message_id,
+                    "existing_content_hash": existing_content_hash,
+                    "content_hash": content_hash,
+                    "duplicate_of_command_id": existing["command_id"],
+                    "rejected_idempotency_key": idempotency_key,
+                },
+                received_at=recv_dt,
+                applied_at=now_dt,
+            )
         detail = {
             "phase": "applied",
             "message_id": message_id,
@@ -3850,7 +3881,7 @@ class ControlController:
     # Handoff loading and corruption fallback recovery
     # ------------------------------------------------------------------
 
-    def load_handoff(self, handoff_id: str) -> Handoff:
+    def load_handoff(self, handoff_id: str, *, scope: Any = None) -> Handoff:
         row = self.store.get_handoff(handoff_id)
         if row is None:
             raise ProtocolError(
@@ -3858,6 +3889,22 @@ class ControlController:
                 f"Handoff {handoff_id!r} does not exist",
                 details={"handoff_id": handoff_id},
             )
+        if scope is not None:
+            st = self._scope(scope)
+            if (row.get("experiment_id"), row.get("branch_id"), row.get("episode_id")) != st:
+                raise ProtocolError(
+                    ProtocolErrorCode.HANDOFF_CORRUPT,
+                    f"Handoff {handoff_id!r} does not belong to target scope",
+                    details={
+                        "handoff_id": handoff_id,
+                        "target_scope": list(st),
+                        "handoff_scope": [
+                            row.get("experiment_id"),
+                            row.get("branch_id"),
+                            row.get("episode_id"),
+                        ],
+                    },
+                )
         try:
             raw_bytes = self.ledger.objects.get_bytes(row["object_digest"])
         except ProtocolError as exc:
@@ -3898,6 +3945,22 @@ class ControlController:
                 "Handoff object id does not match stored record",
                 details={"handoff_id": handoff_id, "object_handoff_id": handoff.handoff_id},
             )
+        if scope is not None:
+            st = self._scope(scope)
+            if (handoff.experiment_id, handoff.branch_id, handoff.episode_id) != st:
+                raise ProtocolError(
+                    ProtocolErrorCode.HANDOFF_CORRUPT,
+                    "Handoff object scope does not match target scope",
+                    details={
+                        "handoff_id": handoff_id,
+                        "target_scope": list(st),
+                        "handoff_scope": [
+                            handoff.experiment_id,
+                            handoff.branch_id,
+                            handoff.episode_id,
+                        ],
+                    },
+                )
         return handoff
 
     def verify_snapshot(self, ref_or_digest: str) -> WorkspaceSnapshot:
@@ -3944,6 +4007,24 @@ class ControlController:
                 f"Handoff {handoff_id!r} is not registered for this scope",
                 details={"handoff_id": handoff_id},
             )
+        if (
+            handoff_row.get("experiment_id"),
+            handoff_row.get("branch_id"),
+            handoff_row.get("episode_id"),
+        ) != st:
+            raise ProtocolError(
+                ProtocolErrorCode.HANDOFF_CORRUPT,
+                f"Handoff {handoff_id!r} row belongs to a different scope",
+                details={
+                    "handoff_id": handoff_id,
+                    "target_scope": list(st),
+                    "handoff_row_scope": [
+                        handoff_row.get("experiment_id"),
+                        handoff_row.get("branch_id"),
+                        handoff_row.get("episode_id"),
+                    ],
+                },
+            )
 
         corruption_kind: str | None = None
         detected_reason: str | None = None
@@ -3961,6 +4042,23 @@ class ControlController:
             corruption_kind = "handoff_object"
             detected_reason = f"{exc.code.value}: {exc.message}"
             rejected_ref = handoff_row.get("object_ref")
+        if handoff is not None and (
+            handoff.experiment_id, handoff.branch_id, handoff.episode_id
+        ) != st:
+            # Cross-scope handoff must never be applied or silently downgraded to fallback.
+            raise ProtocolError(
+                ProtocolErrorCode.HANDOFF_CORRUPT,
+                "Handoff object scope does not match target scope",
+                details={
+                    "handoff_id": handoff_id,
+                    "target_scope": list(st),
+                    "handoff_scope": [
+                        handoff.experiment_id,
+                        handoff.branch_id,
+                        handoff.episode_id,
+                    ],
+                },
+            )
         if handoff is not None:
             try:
                 snap_ref = handoff.workspace_snapshot_ref
@@ -3979,6 +4077,15 @@ class ControlController:
                 rejected_ref = handoff.workspace_snapshot_ref
                 applied_snap = None
                 applied_contents = {}
+            if corruption_kind is None and handoff.workspace_diff_ref:
+                try:
+                    verify_diff_ref(handoff.workspace_diff_ref, self.ledger.objects)
+                except ProtocolError as exc:
+                    corruption_kind = "workspace_diff"
+                    detected_reason = f"{exc.code.value}: {exc.message}"
+                    rejected_ref = handoff.workspace_diff_ref
+                    applied_snap = None
+                    applied_contents = {}
 
         if corruption_kind is not None:
             # Never apply a corrupt snapshot: walk checkpoints newest-first until one verifies.
@@ -4062,6 +4169,32 @@ class ControlController:
             if corruption_kind is not None:
                 new_token = self._grant_lease_in_tx(conn, st, actor_resolved, now, ttl)
                 epoch_after = new_token.epoch
+                # Recompute a valid committed diff for the actually applied fallback snapshot.
+                diff_base_snap = applied_snap
+                diff_base_digest = applied_digest
+                base_ref = row.get("baseline_snapshot_ref")
+                if base_ref:
+                    try:
+                        candidate_base, _ = verify_snapshot_ref(base_ref, self.ledger.objects)
+                    except ProtocolError:
+                        candidate_base = None
+                    if candidate_base is not None:
+                        diff_base_snap = candidate_base
+                        diff_base_digest = (
+                            row.get("baseline_snapshot_digest") or resolve_object_ref(base_ref)
+                        )
+                applied_diff = compute_diff(
+                    diff_base_snap,
+                    applied_snap,
+                    from_digest=diff_base_digest,
+                    to_digest=applied_digest,
+                    created_at=now_dt,
+                )
+                applied_diff_bytes = _canonical_bytes(applied_diff)
+                applied_diff_ref_obj = self.ledger.objects.ref_for_bytes(applied_diff_bytes)
+                applied_diff_ref = applied_diff_ref_obj.rel_path
+                applied_diff_digest = applied_diff_ref_obj.digest
+                recovery_checkpoint_id = f"ckpt_{secrets.token_hex(12)}"
                 self.store.update_scope(
                     conn,
                     st,
@@ -4072,6 +4205,10 @@ class ControlController:
                         "workspace_rel": new_workspace_rel,
                         "session_id": new_session_id,
                         "segment": new_segment,
+                        "committed_snapshot_ref": applied_ref,
+                        "committed_snapshot_digest": applied_digest,
+                        "committed_diff_ref": applied_diff_ref,
+                        "committed_diff_digest": applied_diff_digest,
                         "updated_at": now_str,
                     },
                 )
@@ -4095,6 +4232,9 @@ class ControlController:
                         "fallback_cursor": fallback_cursor,
                         "applied_snapshot_ref": applied_ref,
                         "applied_snapshot_digest": applied_digest,
+                        "applied_diff_ref": applied_diff_ref,
+                        "applied_diff_digest": applied_diff_digest,
+                        "recovery_checkpoint_id": recovery_checkpoint_id,
                         "new_epoch": epoch_after,
                         "epoch_before": epoch_before,
                         "preserved_budget": budget_snapshot,
@@ -4105,7 +4245,19 @@ class ControlController:
                         "workspace_rel": new_workspace_rel,
                     },
                     expected_version=current_version,
+                    object_payloads=(applied_diff_bytes,),
                     now=now_dt,
+                )
+                self.store.insert_checkpoint_conn(
+                    conn,
+                    checkpoint_id=recovery_checkpoint_id,
+                    scope=st,
+                    event_cursor=commit.event.seq,
+                    snapshot_ref=applied_ref,
+                    snapshot_digest=applied_digest,
+                    state=state,
+                    note=f"recover_handoff_fallback:{corruption_kind}",
+                    created_at=now_str,
                 )
                 audit_event_id = commit.event.event_id
                 audit_row = {
@@ -4124,6 +4276,9 @@ class ControlController:
                         "handoff_id": handoff_id,
                         "applied_snapshot_ref": applied_ref,
                         "applied_snapshot_digest": applied_digest,
+                        "applied_diff_ref": applied_diff_ref,
+                        "applied_diff_digest": applied_diff_digest,
+                        "recovery_checkpoint_id": recovery_checkpoint_id,
                         "preserved_budget": budget_snapshot,
                         "preserved_retry_count": int(row["retry_count"]),
                         "preserved_pending_operations": pending_list,

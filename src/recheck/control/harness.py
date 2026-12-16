@@ -180,13 +180,25 @@ class SimulatedHarnessAdapter:
             )
         session_messages = self.messages.setdefault(session_id, {})
         if message_id in session_messages:
+            existing_record = session_messages[message_id]
+            if existing_record.get("content_hash") != content_hash:
+                raise ProtocolError(
+                    ProtocolErrorCode.IDEMPOTENCY_KEY_CONFLICT,
+                    f"message_id {message_id!r} already delivered with different content",
+                    details={
+                        "session_id": session_id,
+                        "message_id": message_id,
+                        "existing_content_hash": existing_record.get("content_hash"),
+                        "content_hash": content_hash,
+                    },
+                )
             return {
                 "delivered": False,
                 "deduplicated": True,
                 "session_id": session_id,
                 "message_id": message_id,
-                "duplicate_of_command_id": session_messages[message_id].get("command_id"),
-                "effective_seq": session_messages[message_id].get("effective_seq"),
+                "duplicate_of_command_id": existing_record.get("command_id"),
+                "effective_seq": existing_record.get("effective_seq"),
             }
         now = format_utc_rfc3339(dt.datetime.now(dt.timezone.utc))
         record = {

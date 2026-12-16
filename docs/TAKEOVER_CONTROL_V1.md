@@ -158,8 +158,12 @@ capability matrix, `inject_messages`, `corruption_audit`, and `inspect_receipt`.
   `intervention_applied` event, `control_inject_messages` row and final
   `applied` receipt whose `effective_seq` is the applied event seq. Epoch and
   lease are unchanged. Replay by idempotency key returns the original receipt;
-  same `message_id` with a different key returns `applied` with
-  `detail.deduplicated_by_message_id=true` and does not deliver twice.
+  same `message_id` with a different key and the same `content_hash` returns
+  `applied` with `detail.deduplicated_by_message_id=true` and does not deliver
+  twice. Same `message_id` with a *different* `content_hash` is rejected as an
+  idempotency conflict (persisted `status="failed"` receipt with
+  `error_code=RECHECK_E_IDEMPOTENCY_KEY_CONFLICT`, `effective_seq=null`) and
+  changes no epoch, lease or delivered message.
 - Degraded (`supports_realtime_inject=False`): stops the old session segment,
   increments epoch, revokes old lease, starts a new session/workspace from the
   committed snapshot, reconciles in-flight operations to `outcome_unknown`, and
@@ -168,7 +172,10 @@ capability matrix, `inject_messages`, `corruption_audit`, and `inspect_receipt`.
   `degraded_mode=true`, `degraded_reason="harness_lacks_realtime_inject"`,
   `lost_uncommitted_note`, and the structured `lost_uncommitted` list.
   Committed state, remaining/spent/reserved budget, `retry_count` and pending
-  operations are preserved verbatim.
+  operations are preserved verbatim. Message-id deduplication and conflict
+  rejection (same `message_id` + different `content_hash` -> failed receipt
+  with `RECHECK_E_IDEMPOTENCY_KEY_CONFLICT`, no epoch/lease/message changes)
+  apply identically on this degraded path.
 
 ### 5.5 `review`
 Starts a read-only `ReviewSession` from a committed snapshot and event cursor
@@ -263,24 +270,45 @@ Corruption detection:
   strict model/schema, path/case safety, and every file content object digest
   and size; any failure raises `RECHECK_E_WORKSPACE_SNAPSHOT_CORRUPT`.
 - `load_handoff` re-verifies the handoff object digest, JSON parsing, frozen
-  P0.2 `Handoff` schema and id; any failure raises `RECHECK_E_HANDOFF_CORRUPT`.
+  P0.2 `Handoff` schema and id; when `scope` is supplied (and inside
+  `recover_handoff`) it strictly requires the stored row scope and the
+  deserialized `Handoff` `(experiment_id, branch_id, episode_id)` to equal the
+  target scope, otherwise it raises `RECHECK_E_HANDOFF_CORRUPT`. Cross-scope
+  handoffs are rejected immediately and never applied or used as fallback.
 - Corrupt snapshots are never applied.
+- `verify_diff_ref` re-verifies the diff object digest, JSON parsing and strict
+  `WorkspaceDiff` model; `recover_handoff` checks `Handoff.workspace_diff_ref`
+  whenever it is non-empty and reports corruption
+  (`corruption_kind="workspace_diff"`) with audit + fallback on failure.
 
 `recover_handoff(scope, handoff_id=None, *, actor=None, harness=None)`:
-1. Verifies the handoff object and referenced workspace snapshot.
-2. On corruption, records a persistent `control_corruption_audit` row and a
+1. Strictly validates that both the stored handoff row and the deserialized
+   `Handoff` object belong to the exact target `(experiment_id, branch_id,
+   episode_id)`; any mismatch immediately raises `RECHECK_E_HANDOFF_CORRUPT`
+   without touching the target scope.
+2. Verifies the handoff object, the referenced workspace snapshot, and (when
+   present) the referenced `workspace_diff_ref`.
+3. On corruption, records a persistent `control_corruption_audit` row and a
    ledger audit event (`control_action="corruption_detected"`,
-   `corruption_kind="workspace_snapshot"|"handoff_object"`, rejected ref,
-   fallback checkpoint id/cursor, new epoch, preserved budget/retry/pending).
-3. Walks checkpoints newest-first and chooses the latest checkpoint whose
+   `corruption_kind="workspace_snapshot"|"handoff_object"|"workspace_diff"`,
+   rejected ref, fallback checkpoint id/cursor, new epoch, preserved
+   budget/retry/pending).
+4. Walks checkpoints newest-first and chooses the latest checkpoint whose
    snapshot verifies (falling back to baseline if needed); never applies the
    corrupt snapshot.
-4. Opens a new execution segment on a fresh isolated workspace restored from
+5. In the same fallback transaction, repairs control-plane references:
+   `committed_snapshot_ref`/`committed_snapshot_digest` become the actually
+   applied consistent snapshot, a fresh `committed_diff_ref`/
+   `committed_diff_digest` is computed and archived relative to a still-valid
+   baseline (or the fallback snapshot itself), and a recovery checkpoint is
+   registered. The recovered segment can immediately run `pause`, `takeover`,
+   `resume`, `commit_workspace` and `inject`.
+6. Opens a new execution segment on a fresh isolated workspace restored from
    the chosen consistent checkpoint, increments epoch, grants a new lease, and
    preserves spent/reserved/remaining budget, `retry_count` and pending
    operations verbatim.
-5. If the handoff/snapshot is valid, restores from the handoff snapshot and
-   reuses an active matching lease or opens a new segment.
+7. If the handoff/snapshot/diff are valid, restores from the handoff snapshot
+   and reuses an active matching lease or opens a new segment.
 
 ## 7. Simulated handoff matrix
 
