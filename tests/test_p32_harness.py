@@ -81,6 +81,7 @@ def test_endpoint_sanitization_only_scheme_and_host_category() -> None:
 def test_redaction_loopback_and_scan_detectors() -> None:
     redactor = Redactor(env={"HOME": "/home/testuser"})
     assert redactor.redact_text("http://127.0.0.1:5555/v1/tool") == "http://[LOOPBACK]/..."
+    assert redactor.redact_text("cwd=/tmp/recheck-work/run_x") == "cwd=[TMP]"
     assert scan_for_leaks("Bearer supersecrettoken") == ["bearer_token"]
     assert "sk_token" in scan_for_leaks("sk-abcdefghijklmnop")
     assert "ipv4" in scan_for_leaks("connect 192.168.1.9 now")

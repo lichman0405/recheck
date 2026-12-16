@@ -31,6 +31,7 @@ _IPV4_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\w.])")
 _LOOPBACK_PORT_RE = re.compile(r"\b(?:127\.0\.0\.1|localhost|::1):\d{2,5}\b")
 _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s\"'\]\)]+")
 _ROOT_HOME_RE = re.compile(r"/(?:root)(?=/|\b)")
+_TMP_RE = re.compile(r"/(?:tmp|var/folders)/[^\s\"'<>]+")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}")
 _KEY_VALUE_RE = re.compile(
     r"(?i)\b(api[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|"
@@ -129,6 +130,7 @@ class Redactor:
         out = _SK_TOKEN_RE.sub("[REDACTED]", out)
         out = _HOME_RE.sub("[HOME]", out)
         out = _ROOT_HOME_RE.sub("[HOME]", out)
+        out = _TMP_RE.sub("[TMP]", out)
         for uname in self._usernames:
             if uname and uname in out:
                 out = re.sub(r"(?<![\w.-])" + re.escape(uname) + r"(?![\w.-])", "[USER]", out)

@@ -1087,7 +1087,12 @@ def run_review_live(ctx: LiveContext) -> dict[str, Any]:
         inspect_final = controller.inspect(scope, actor="control:live", idempotency_key="review-inspect-final")
         checks = {
             "real_reviewer_invoked": review_result.harness == review_harness and review_result.exit_code == 0,
-            "review_output_parsed": isinstance(parsed_review, dict) and bool(parsed_review.get("review_ok")) is True,
+            "review_output_parsed": isinstance(parsed_review, dict)
+            and isinstance(parsed_review.get("review_ok"), bool)
+            and isinstance(parsed_review.get("summary"), str)
+            and bool(parsed_review.get("summary"))
+            and isinstance(parsed_review.get("files_reviewed"), list)
+            and {"report.md", "stage2_submission.json"}.issubset(set(parsed_review.get("files_reviewed", []))),
             "review_receipt_applied": review_receipt.status == "applied",
             "review_receipt_persisted_with_transitions": len(persisted_receipts) == 1
             and transition_states[:1] == ["received"]
@@ -1726,7 +1731,7 @@ def _write_report_md(
         fv = case.get("final_verdict_summary") or {}
         lines.append(
             f"| `{cid}` | {'PASS' if case['passed'] else 'FAIL'} | {len(case.get('operation_ids') or [])} | "
-            f"{budget.get('initial')} / {budget.get('before_handoff', {}).get('remaining')} / "
+            f"{budget.get('initial')} / {budget.get('before_handoff', {}).get('remaining') if isinstance(budget.get('before_handoff'), dict) else None} / "
             f"{budget.get('after_handoff', {}).get('remaining')} / {budget.get('after_stage2', {}).get('remaining')} | "
             f"`{ops}` | {fv.get('reward')} / {fv.get('perfect')} |"
         )
