@@ -1474,7 +1474,7 @@ def main(argv: list[str] | None = None) -> int:
             "capability_matrix": preflight,
             "error": preflight["errors"],
         }
-        _write_json(out_dir / "results.json", results)
+        write_artifact(out_dir / "results.json", results)
         print("BLOCKED: real harness preflight failed; see capability_matrix.json", file=sys.stderr)
         return 1
 
@@ -1487,6 +1487,11 @@ def main(argv: list[str] | None = None) -> int:
         timeout=args.timeout,
         max_attempts=args.max_attempts,
     )
+
+    def write_artifact(path: Path, payload: Any) -> None:
+        """Write an evidence artifact after applying the strict redactor to every string."""
+
+        _write_json(path, ctx.redactor.redact_obj(payload))
     ctx.log(
         f"live runner starting: model={args.model} versions="
         + ", ".join(f"{h}={preflight['matrix'][h]['cli_version']}" for h in HARNESS_NAMES)
@@ -1517,12 +1522,12 @@ def main(argv: list[str] | None = None) -> int:
             extras = None
         handoffs_dir = out_dir / "handoffs_9"
         handoffs_dir.mkdir(parents=True, exist_ok=True)
-        _write_json(handoffs_dir / f"{src}__{dst}.json", record)
+        write_artifact(handoffs_dir / f"{src}__{dst}.json", record)
         handoff_records.append(record)
         if extras is not None and replay_extras is None:
             replay_extras = extras
     # Summary handoffs_9.json (same records, ordered).
-    _write_json(out_dir / "handoffs_9.json", {"schema_version": "recheck.p32.handoffs9.v1", "handoffs": handoff_records})
+    write_artifact(out_dir / "handoffs_9.json", {"schema_version": "recheck.p32.handoffs9.v1", "handoffs": handoff_records})
 
     control_results: dict[str, Any] = {}
     if not args.skip_control_actions:
@@ -1542,7 +1547,7 @@ def main(argv: list[str] | None = None) -> int:
                     "checks": {},
                 }
                 ctx.log(f"control action {name}: FAILED {control_results[name]['error']}")
-    _write_json(out_dir / "control_actions.json", {"schema_version": "recheck.p32.control_actions.v1", "actions": control_results})
+    write_artifact(out_dir / "control_actions.json", {"schema_version": "recheck.p32.control_actions.v1", "actions": control_results})
 
     try:
         partial_result = run_partial_observation_live(ctx)
@@ -1554,7 +1559,7 @@ def main(argv: list[str] | None = None) -> int:
             "checks": {},
         }
         ctx.log(f"partial observation: FAILED {partial_result['error']}")
-    _write_json(out_dir / "partial_observation.json", partial_result)
+    write_artifact(out_dir / "partial_observation.json", partial_result)
 
     replay_result: dict[str, Any] = {"present": False, "verified": False}
     if replay_extras is not None:
@@ -1562,7 +1567,7 @@ def main(argv: list[str] | None = None) -> int:
         # Self-check offline replay in-process and again in a fresh subprocess reading only the serialized file.
         in_process = verify_replayable_example(example)
         temp_example = work_dir / "replayable_example_verify.json"
-        _write_json(temp_example, example)
+        write_artifact(temp_example, example)
         proc = subprocess.run(
             [sys.executable, "-m", "recheck.harness.flow", "--regrade-example", str(temp_example)],
             capture_output=True,
@@ -1585,7 +1590,7 @@ def main(argv: list[str] | None = None) -> int:
                 and in_process.get("regraded_final_verdict_matches")
             ),
         }
-        _write_json(out_dir / "replayable_example.json", example)
+        write_artifact(out_dir / "replayable_example.json", example)
         replay_result = {
             "present": True,
             "verified": bool(example["verification"]["independent_offline_regrade_consistent"]),
@@ -1595,7 +1600,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         ctx.log(f"replayable example: verified={replay_result['verified']}")
     else:
-        _write_json(out_dir / "replayable_example.json", {"present": False, "reason": "no claude->codex handoff captured"})
+        write_artifact(out_dir / "replayable_example.json", {"present": False, "reason": "no claude->codex handoff captured"})
 
     handoffs_passed = sum(1 for r in handoff_records if r.get("passed"))
     control_passed = all(r.get("passed") for r in control_results.values()) and bool(control_results)
@@ -1649,7 +1654,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "replayable_example": replay_result,
     }
-    _write_json(out_dir / "results.json", results)
+    write_artifact(out_dir / "results.json", results)
     _write_report_md(out_dir / "report.md", results, preflight, control_results, partial_result, replay_result)
     overall = (
         len(handoff_records) == 9
