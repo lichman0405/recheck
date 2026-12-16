@@ -508,7 +508,7 @@ def _parse_claude(raw: _RawProcessOutput, env: Mapping[str, str]) -> dict[str, A
     except json.JSONDecodeError:
         # Claude may emit a JSON array/stream in some versions; try last JSON object line.
         obj = None
-        for line in reversed(text.splitlines()):
+        for line in reversed(text.split("\n")):
             candidate = line.strip()
             if not candidate:
                 continue
@@ -566,7 +566,7 @@ def _parse_codex(raw: _RawProcessOutput, env: Mapping[str, str]) -> dict[str, An
     session_id: str | None = None
     warnings: list[str] = []
     saw_json = False
-    for line in raw.stdout.splitlines():
+    for line in raw.stdout.split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -627,7 +627,7 @@ def _parse_pi(raw: _RawProcessOutput, env: Mapping[str, str]) -> dict[str, Any]:
     session_id: str | None = None
     warnings: list[str] = []
     saw_json = False
-    for line in raw.stdout.splitlines():
+    for line in raw.stdout.split("\n"):
         line = line.strip()
         if not line:
             continue

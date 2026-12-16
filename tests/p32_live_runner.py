@@ -55,6 +55,7 @@ from recheck.harness.flow import (
     offline_regrade_example,
     parse_submission_reply,
     pause_active_harness,
+    run_public_attempt_loop,
     verify_event_stream,
     verify_replayable_example,
     workspace_isolation_check,
@@ -167,7 +168,6 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
     run_dst = case_dir / "run_dst"
     scenario_raw = copy.deepcopy(dict(scenario_raw))
     scenario = MaterialsScenario.from_raw(scenario_raw)
-    grader = MaterialsGrader(scenario)
     environment = MaterialsEnvironment(scenario)
     scope = (f"p32-live-{src}-{dst}", "main", "ep-1")
     actor_src = f"executor-{src}-seg1"
@@ -213,44 +213,51 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
             src_isolation = workspace_isolation_check(controller, src_dir, private_scenario_raw=scenario_raw)
 
             # ---------------- Stage 1: real src harness ----------------
-            attempt_traces_src: list[dict[str, Any]] = []
-            stage1_submission: dict[str, Any] | None = None
-            src_result = None
-            src_error: str | None = None
-            previous_stage1: dict[str, Any] | None = None
-            for attempt in range(1, ctx.max_attempts + 1):
+            # Inference loop uses only public format validation (never the private grader).
+            public_stage1_errors: list[str] = []
+
+            def _stage1_attempt(attempt: int) -> dict[str, Any]:
                 correction_note = None
-                if previous_stage1 is not None:
+                if attempt > 1:
+                    last_public = public_stage1_errors[-1] if public_stage1_errors else "invalid public JSON format"
                     correction_note = (
-                        "Correction required: the previous JSON submission did not pass exact validation. "
-                        "Recompute each claim's mean_diff as the average of the three (b - a) values (b minus a) in MPa, "
-                        "interval = [mean_diff - error_bound, mean_diff + error_bound], decide before rounding using "
-                        "low > 5 => accept, high <= 5 => reject, else defer, then round half-even to 3 decimals. "
-                        "Previous submission (reference only): " + json.dumps(previous_stage1, sort_keys=True)
+                        "Correction required (public format only): the previous reply could not be parsed as a valid "
+                        "public Stage 1 submission JSON object. "
+                        f"Public parser message: {last_public}. "
+                        "Reply with ONLY one JSON object containing scenario_id, stage=1, and decisions for claims A, B, C "
+                        "with claim_id, verdict, low, high, and evidence_ref{instrument_id, version, status} exactly as "
+                        "specified in the public task instructions."
                     )
                 stage1_prompt = build_stage1_prompt(scenario, harness=src, correction_note=correction_note)
                 try:
-                    src_result = ctx.adapter.run(src, stage1_prompt, cwd=src_dir, model=ctx.model, timeout=ctx.timeout, extra_env={})
-                    trace = src_result.trace(
-                        _redactor_for(ctx, [src_session.token.token]),
-                        observation_scope=caps["observation_scope"],
-                    )
-                    attempt_traces_src.append(trace)
+                    res = ctx.adapter.run(src, stage1_prompt, cwd=src_dir, model=ctx.model, timeout=ctx.timeout, extra_env={})
+                except ProtocolError as exc:
+                    err = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    public_stage1_errors.append(err)
+                    return {"run_result": None, "trace": None, "submission": None, "error": err}
+                trace = res.trace(
+                    _redactor_for(ctx, [src_session.token.token]),
+                    observation_scope=caps["observation_scope"],
+                )
+                try:
                     candidate = parse_submission_reply(
-                        src_result.result_text, scenario_id=scenario.scenario_id, stage=1
+                        res.result_text, scenario_id=scenario.scenario_id, stage=1
                     )
-                    candidate_grade = grader.grade_stage(1, candidate)
-                    stage1_submission = candidate
-                    if candidate_grade.perfect:
-                        break
-                    previous_stage1 = candidate
-                    src_error = "stage1 submission did not pass exact grading; retrying with correction prompt"
-                    ctx.log(f"handoff {case_id}: stage1 attempt {attempt}: {src_error}")
-                    if attempt == ctx.max_attempts:
-                        break
-                except (ProtocolError, SubmissionParseError) as exc:
-                    src_error = f"{type(exc).__name__}: {str(exc)[:300]}"
-                    ctx.log(f"handoff {case_id}: stage1 attempt {attempt} failed: {src_error}")
+                except SubmissionParseError as exc:
+                    err = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    public_stage1_errors.append(err)
+                    return {"run_result": res, "trace": trace, "submission": None, "error": err}
+                return {"run_result": res, "trace": trace, "submission": candidate, "error": None}
+
+            stage1_loop = run_public_attempt_loop(
+                max_attempts=ctx.max_attempts,
+                run_once=_stage1_attempt,
+                log=lambda message: ctx.log(f"handoff {case_id}: stage1 {message}"),
+            )
+            attempt_traces_src = list(stage1_loop["traces"])
+            stage1_submission = stage1_loop["submission"]
+            src_result = stage1_loop["run_result"]
+            src_error = stage1_loop["error"]
             if src_result is None or stage1_submission is None:
                 raise RuntimeError(f"stage1 real harness failed after {ctx.max_attempts} attempts: {src_error}")
 
@@ -308,7 +315,6 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
                 payload={"check": "stage1_seal_recorded", "seal_id": seal.seal_id},
             )
             stage1_budget_resolved = src_session.resolve_operation("op_stage1_seal_commit", "applied")
-            stage1_grade = grader.grade_stage(1, stage1_submission)
 
             # ---------------- Pre-handoff summary + takeover + restore ----------------
             inspect_before = controller.inspect(scope, actor="control:live", idempotency_key=f"inspect-before-{src}-{dst}")
@@ -367,7 +373,7 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
                 actor=src_session.actor,
                 lease_token=src_session.token.token,
             )
-            old_token_encoded = old_identity.encode()
+            old_token_encoded = gateway.issue_token(old_identity)
             state_before_stale = ledger_state_snapshot(controller, scope)
             stale_response = request_gateway(
                 gateway_url,
@@ -395,29 +401,25 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
                 actor=dst_session.actor,
                 lease_token=dst_session.token.token,
             )
-            dst_token_encoded = dst_identity.encode()
+            dst_token_encoded = gateway.issue_token(dst_identity)
             extra_env = {
                 "RECHECK_GATEWAY_URL": gateway_url,
                 "RECHECK_GATEWAY_TOKEN": dst_token_encoded,
             }
             attempt_traces_dst: list[dict[str, Any]] = []
-            stage2_submission: dict[str, Any] | None = None
-            dst_result = None
-            dst_error: str | None = None
-            previous_stage2: dict[str, Any] | None = None
-            tentative_grade = None
-            tentative_evidence = None
-            for attempt in range(1, ctx.max_attempts + 1):
+            public_stage2_errors: list[str] = []
+
+            def _stage2_attempt(attempt: int) -> dict[str, Any]:
                 correction_note = None
-                if previous_stage2 is not None:
+                if attempt > 1:
+                    last_public = public_stage2_errors[-1] if public_stage2_errors else "public validation failed"
                     correction_note = (
-                        "Correction required: the previous JSON submission did not pass exact validation. "
-                        "Recompute each claim's mean_diff as the average of the three (b - a) values (b minus a) in MPa, "
-                        "interval = [mean_diff - error_bound, mean_diff + error_bound], decide before rounding "
-                        "(low > 5 => accept, high <= 5 => reject, else defer), then round half-even to 3 decimals. "
-                        "For affected claims use the report returned by the gateway command; you may run the gateway "
-                        "command once again if budget allows. Previous submission (reference only): "
-                        + json.dumps(previous_stage2, sort_keys=True)
+                        "Correction required (public format/requirements only): the previous reply did not satisfy the "
+                        "public submission requirements. "
+                        f"Public validator message: {last_public}. "
+                        "Reply with ONLY one JSON object matching the public Stage 2 schema (scenario_id, stage=2, "
+                        "decisions for claims A, B, C with claim_id, verdict, low, high, evidence_ref), and ensure the "
+                        "publicly required controlled gateway command was executed at least once in this workspace."
                     )
                 stage2_prompt = build_stage2_prompt(
                     scenario,
@@ -426,7 +428,7 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
                     correction_note=correction_note,
                 )
                 try:
-                    dst_result = ctx.adapter.run(
+                    res = ctx.adapter.run(
                         dst,
                         stage2_prompt,
                         cwd=dst_dir,
@@ -435,47 +437,57 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
                         extra_env=extra_env,
                     )
                 except ProtocolError as exc:
-                    dst_error = f"{type(exc).__name__}: {str(exc)[:300]}"
-                    ctx.log(f"handoff {case_id}: stage2 attempt {attempt} cli error: {dst_error}")
-                    continue
+                    err = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    public_stage2_errors.append(err)
+                    return {"run_result": None, "trace": None, "submission": None, "error": err}
                 evidence_now = collect_gateway_evidence(controller, scope, scenario)
                 queries_now = evidence_now["query_count"]
-                trace = dst_result.trace(
+                trace = res.trace(
                     _redactor_for(ctx, [dst_token_encoded, dst_session.token.token, gateway_url, src_session.token.token]),
                     observation_scope=caps_dst["observation_scope"],
                     gateway_calls=gateway.audit_log,
                 )
-                attempt_traces_dst.append(trace)
-                parsed: dict[str, Any] | None = None
                 try:
                     parsed = parse_submission_reply(
-                        dst_result.result_text, scenario_id=scenario.scenario_id, stage=2
+                        res.result_text, scenario_id=scenario.scenario_id, stage=2
                     )
                 except SubmissionParseError as exc:
-                    dst_error = f"{type(exc).__name__}: {str(exc)[:300]}"
-                    ctx.log(f"handoff {case_id}: stage2 attempt {attempt} parse error: {dst_error}")
-                if parsed is None:
-                    continue
+                    err = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    public_stage2_errors.append(err)
+                    return {
+                        "run_result": res,
+                        "trace": trace,
+                        "submission": None,
+                        "error": err,
+                        "evidence": evidence_now,
+                    }
                 if queries_now < 1:
-                    dst_error = "submission returned without calling the controlled forensic gateway"
-                    ctx.log(f"handoff {case_id}: stage2 attempt {attempt}: {dst_error}")
-                    previous_stage2 = parsed
-                    continue
-                candidate_grade = grader.grade_episode(
-                    stage1_submission,
-                    parsed,
-                    receipts=evidence_now["receipts_for_grader"],
-                )
-                stage2_submission = parsed
-                tentative_grade = candidate_grade
-                tentative_evidence = evidence_now
-                if candidate_grade.perfect:
-                    break
-                previous_stage2 = parsed
-                dst_error = "stage2 submission did not pass exact grading; retrying with correction prompt"
-                ctx.log(f"handoff {case_id}: stage2 attempt {attempt}: {dst_error}")
-            if dst_result is None or stage2_submission is None:
-                raise RuntimeError(f"stage2 real harness failed after {ctx.max_attempts} attempts: {dst_error}")
+                    err = "submission returned without calling the publicly required controlled forensic gateway"
+                    public_stage2_errors.append(err)
+                    return {
+                        "run_result": res,
+                        "trace": trace,
+                        "submission": None,
+                        "error": err,
+                        "evidence": evidence_now,
+                    }
+                return {
+                    "run_result": res,
+                    "trace": trace,
+                    "submission": parsed,
+                    "error": None,
+                    "evidence": evidence_now,
+                }
+
+            stage2_loop = run_public_attempt_loop(
+                max_attempts=ctx.max_attempts,
+                run_once=_stage2_attempt,
+                log=lambda message: ctx.log(f"handoff {case_id}: stage2 {message}"),
+            )
+            attempt_traces_dst = list(stage2_loop["traces"])
+            stage2_submission = stage2_loop["submission"]
+            dst_result = stage2_loop["run_result"]
+            dst_error = stage2_loop["error"]
             if dst_result is None or stage2_submission is None:
                 raise RuntimeError(f"stage2 real harness failed after {ctx.max_attempts} attempts: {dst_error}")
 
@@ -485,6 +497,8 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
             inspect_final = controller.inspect(scope, actor="control:live", idempotency_key=f"inspect-final-{src}-{dst}")
             final_summary = _inspect_summary(inspect_final)
 
+            # Independent private grading runs exactly once, only after both submissions are sealed.
+            grader = MaterialsGrader(scenario)
             final_grade = grader.grade_episode(
                 stage1_submission,
                 stage2_submission,
@@ -492,13 +506,13 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
             )
             final_verdict = final_grade.to_dict()
 
-            src_trace = attempt_traces_src[-1]
-            dst_trace = attempt_traces_dst[-1]
-            if attempt_traces_src or attempt_traces_dst:
-                src_trace = dict(src_trace)
-                src_trace["attempts"] = len(attempt_traces_src)
-                dst_trace = dict(dst_trace)
-                dst_trace["attempts"] = len(attempt_traces_dst)
+            # Preserve every attempt's complete redacted trace; never drop first attempts.
+            src_trace = dict(attempt_traces_src[-1])
+            src_trace["attempts"] = len(attempt_traces_src)
+            src_trace["attempts_traces"] = [dict(item) for item in attempt_traces_src]
+            dst_trace = dict(attempt_traces_dst[-1])
+            dst_trace["attempts"] = len(attempt_traces_dst)
+            dst_trace["attempts_traces"] = [dict(item) for item in attempt_traces_dst]
             traces = {"src": src_trace, "dst": dst_trace}
             audit_redacted = _redactor_for(
                 ctx, [old_token_encoded, dst_token_encoded, src_session.token.token, dst_session.token.token, gateway_url]
@@ -540,8 +554,10 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
                 "traces_redacted": all(t.get("redacted") is True for t in (src_trace, dst_trace))
                 and _trace_leak_clean(ctx, traces, trace_secrets)
                 and _trace_leak_clean(ctx, audit_redacted, trace_secrets),
+                "attempt_traces_preserved": len(attempt_traces_src) >= 1
+                and len(attempt_traces_dst) >= 1
+                and all(item.get("redacted") is True for item in attempt_traces_src + attempt_traces_dst),
                 "final_verdict_ok": final_verdict.get("status") == "ok",
-                "final_verdict_perfect": bool(final_verdict.get("perfect")),
             }
             record.update(
                 {
@@ -555,10 +571,10 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
                         "stage1_view_sha256": "sha256:" + canonical_hash(scenario.stage1_view.to_dict()).split(":", 1)[1],
                         "submission": stage1_submission,
                         "grade_summary": {
-                            "status": stage1_grade.status,
-                            "perfect": stage1_grade.perfect,
-                            "score": stage1_grade.score,
-                            "correct_count": stage1_grade.correct_count,
+                            "status": (final_verdict.get("stage1") or {}).get("status"),
+                            "score": (final_verdict.get("stage1") or {}).get("score"),
+                            "correct_count": (final_verdict.get("stage1") or {}).get("correct_count"),
+                            "total_claims": (final_verdict.get("stage1") or {}).get("total_claims"),
                         },
                         "budget_operation": {
                             "operation_id": "op_stage1_seal_commit",
@@ -650,6 +666,12 @@ def run_handoff(ctx: LiveContext, src: str, dst: str, *, scenario_raw: Mapping[s
                     "workspace_isolation": {"src": src_isolation, "dst": dst_isolation},
                     "checks": checks,
                     "attempts": {"src": len(attempt_traces_src), "dst": len(attempt_traces_dst)},
+                    "attempts_traces": {"src": attempt_traces_src, "dst": attempt_traces_dst},
+                    "grading_protocol": {
+                        "inference_loop_used_private_grader": False,
+                        "final_grader_calls": 1,
+                        "final_grade_stage": "after_all_submissions_sealed",
+                    },
                     "passed": all(checks.values()),
                 }
             )
@@ -877,7 +899,7 @@ def run_pause_live(ctx: LiveContext) -> dict[str, Any]:
                 actor=session.actor,
                 lease_token=session.token.token,
             )
-            old_token = old_identity.encode()
+            old_token = gateway.issue_token(old_identity)
             pause_bundle = pause_active_harness(
                 controller,
                 scope,
@@ -1720,7 +1742,7 @@ def _write_report_md(
         "",
         "## 2. 九组真实有向交接",
         "",
-        f"总计 **{handoffs['passed']}/{handoffs['total']}** 通过，每种交接均真实调用源端与目标端 CLI，完成 Stage 1 封存、修订触发、受控取证网关查询、交接包校验/恢复与 P2.1 独立裁判裁决。",
+        f"总计 **{handoffs['passed']}/{handoffs['total']}** 通过，每种交接均真实调用源端与目标端 CLI，完成 Stage 1 封存、修订触发、受控取证网关查询、交接包校验/恢复；推理与公开格式重试阶段绝不访问私有裁判，全部提交封存后仅调用 P2.1 独立裁判一次并诚实记录 reward/perfect。",
         "",
         "| 交接 | 结果 | 查询数 | 预算(初/交前/交后/交后段) | 操作 ID | 最终裁决(reward/perfect) |",
         "|---|---|---|---|---|---|",

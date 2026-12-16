@@ -84,13 +84,20 @@ old lease, then kills the real process.
 
 `ControlEnforcedGateway` exposes `fetch_instrument_report` only:
 
-- requests carry a base64url `GatewayIdentity` token containing
-  `(experiment_id, branch_id, episode_id, epoch, session_id, actor,
-  lease_token, observation_scope, external)`;
+- requests carry a server-signed (HMAC-SHA256 with a server-side secret)
+  `GatewayIdentity` token binding `(experiment_id, branch_id, episode_id,
+  epoch, session_id, actor, lease_token, observation_scope, external)`;
+  unsigned, legacy or tampered tokens are rejected before any ledger access,
+  and the gateway cross-checks the controller-side declared capability
+  `observation_scope` so external/partial sessions can never be upgraded to
+  `full`;
 - the gateway performs a read-only lease/epoch/session/actor check and then
   uses `ActorSession.dispatch_tool` + `resolve_operation` so the P1.1 ledger
   atomically validates the lease/epoch and settles the budget;
-- success writes a strict `Evidence` observation record and appends an
+- success writes a strict `Evidence` observation record (with
+  `Evidence.version` parsed from the report's positive integer version such as
+  `v2` -> `2`; unavailable reports with `version=null` are recorded as version
+  `1` with `validity_status="unavailable"` and an explicit note) and appends an
   `observation_recorded` ledger event in a lease-checked transaction; the
   payload object is registered in the `ObjectStore`;
 - returned data includes `operation_id`, `receipt_id`, applied `Receipt`,
@@ -102,8 +109,11 @@ old lease, then kills the real process.
   stage-1 seal/release yields `RECHECK_E_CONTROL_INVALID_STATE`;
 - the gateway listens on `127.0.0.1` with an ephemeral port; the standalone
   stdlib client is copied into each isolated harness workspace as
-  `.recheck_gateway_client.py`, and `.recheck_gateway*` files are never part of
-  committed workspace snapshots or evidence;
+  `.recheck_gateway_client.py` and explicitly disables proxies
+  (`urllib.request.ProxyHandler({})`) so loopback gateway calls never route
+  through system/environment `HTTP_PROXY`/`HTTPS_PROXY`, and
+  `.recheck_gateway*` files are never part of committed workspace snapshots or
+  evidence;
 - an MCP stdio adapter (`recheck.harness.mcp_adapter`) exposes the same tool
   over JSON-RPC for external sessions.
 
@@ -137,13 +147,17 @@ It requires the real `claude`, `codex`, `pi` CLIs plus preconfigured
   produces Stage 1 decisions which are sealed and committed; the revision
   notice triggers a `takeover`/`recover_handoff`; the real target CLI performs
   at least one controlled gateway forensic query and produces Stage 2
-  decisions; the P2.1 independent grader emits `final_verdict`. Pre/post
-  handoff summaries, budget continuity (spent preserved, remaining never
-  reset), operation IDs, ledger receipts/evidence, stale-epoch rejection with
-  zero state change, both redacted traces and workspace isolation checks are
-  recorded. Greedy model arithmetic mistakes are retried with a
-  correction prompt that reuses only public task data and the gateway report
-  (never a private answer);
+  decisions; after both submissions are sealed, the P2.1 independent grader is
+  invoked exactly once to emit an honest `final_verdict`. Pre/post handoff
+  summaries, budget continuity (spent preserved, remaining never reset),
+  operation IDs, ledger receipts/evidence, stale-epoch rejection with zero
+  state change, complete per-attempt redacted traces and workspace isolation
+  checks are recorded. Before sealing, the inference loop never calls or reads
+  the private grader: retries occur only for public JSON/structure parse
+  failures or a missing publicly required gateway call, with all attempt
+  traces preserved. `passed` requires `final_verdict.status == "ok"` and
+  honestly records the achieved `reward`/`perfect` without oracle-guided
+  full-score chasing;
 - `control_actions.json`: real `inject` (degraded restart with
   `degraded_mode=true`, lost uncommitted draft reporting and verified real
   response), real `pause` (persisted receipt + epoch advance + process-group

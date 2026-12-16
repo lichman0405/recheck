@@ -7,7 +7,7 @@ from typing import Any, Mapping
 
 from recheck.control.controller import ControlController
 from recheck.control.models import HarnessCapabilities
-from recheck.harness.gateway import GatewayIdentity
+from recheck.harness.gateway import GatewayIdentity, sign_gateway_identity
 from recheck.protocol.errors import ProtocolError, ProtocolErrorCode
 
 
@@ -188,7 +188,10 @@ class ExternalSession:
         actor: str | None = None,
         harness: str | None = None,
     ) -> str:
-        return self.mint_gateway_identity(controller, scope, actor=actor, harness=harness).encode()
+        """Mint a server-signed gateway token bound to partial/external claims."""
+
+        identity = self.mint_gateway_identity(controller, scope, actor=actor, harness=harness)
+        return sign_gateway_identity(controller, identity)
 
     def descriptor_dict(self) -> dict[str, Any]:
         return self.descriptor.to_dict()

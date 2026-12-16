@@ -44,8 +44,12 @@ def request_gateway(
             "X-Recheck-Identity": token,
         },
     )
+    # The controlled gateway is always on loopback.  Never honor system or
+    # environment HTTP(S)_PROXY settings for it: urllib's default opener reads
+    # OS/env proxies and would forward loopback requests through a proxy.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw.strip() else {"ok": False, "error_code": "RECHECK_E_EMPTY_RESPONSE"}
     except urllib.error.HTTPError as exc:

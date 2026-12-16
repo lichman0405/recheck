@@ -163,16 +163,22 @@ uv run --offline recheck control --help
   strictly redacted traces;
 - `ControlEnforcedGateway` is a loopback HTTP + standalone client + stdio MCP
   adapter that enforces `(scope, epoch, session_id, actor, lease_token)` on the
-  P1.1 ledger, atomically deducts budget, writes `operation_id`, `Receipt` and
-  `Evidence` observation records, and rejects stale epochs with
-  `RECHECK_E_LEASE_STALE_EPOCH` and zero ledger change;
+  P1.1 ledger, issues/verifies HMAC-SHA256 server-signed tokens (cross-checked
+  against controller-side `observation_scope`), bypasses system/env proxies for
+  loopback calls, atomically deducts budget, writes `operation_id`, `Receipt`
+  and `Evidence` observation records with the report's actual integer version
+  (`v2` -> `2`), and rejects stale/tampered tokens with
+  `RECHECK_E_LEASE_STALE_EPOCH`/`RECHECK_E_OBSERVATION_SCOPE_FORBIDDEN`/
+  `RECHECK_E_INVALID_VALUE` and zero ledger change;
 - `ExternalSession` forces external free sessions to
   `observation_scope="partial"` and rejects any `full` claim with
   `RECHECK_E_OBSERVATION_SCOPE_FORBIDDEN`;
 - `tests/p32_live_runner.py` drives all 9 directed real-harness handoffs,
   inject/pause/review control actions, partial observation and the desensitized
-  replayable example; offline unit/contract tests use local executable shims
-  and loopback gateways with zero skips.
+  replayable example; inference uses only public format validation and keeps
+  every attempt trace, invoking the independent grader exactly once after both
+  submissions are sealed; offline unit/contract tests use local executable
+  shims and loopback gateways with zero skips.
 
 See `docs/HARNESS_LIVE_V1.md` for the full contract.
 

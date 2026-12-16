@@ -5,7 +5,10 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import datetime as dt
+import hashlib
+import hmac
 import json
+import re
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +22,72 @@ from recheck.protocol.errors import ProtocolError, ProtocolErrorCode
 
 TOOL_NAME = "fetch_instrument_report"
 IDENTITY_SCHEMA = "recheck.gateway.identity.v1"
+
+_SIGNING_KEY_LOCK = threading.Lock()
+
+
+def _gateway_signing_key(controller: Any) -> bytes:
+    """Return a per-controller server-side HMAC key (never sent to clients)."""
+
+    with _SIGNING_KEY_LOCK:
+        key = getattr(controller, "_recheck_gateway_signing_key", None)
+        if not isinstance(key, (bytes, bytearray)) or len(key) < 32:
+            key = secrets.token_bytes(32)
+            setattr(controller, "_recheck_gateway_signing_key", key)
+        return bytes(key)
+
+
+def _sign_payload(payload_b64: str, signing_key: bytes) -> str:
+    mac = hmac.new(signing_key, payload_b64.encode("ascii"), hashlib.sha256).digest()
+    return _b64encode(mac)
+
+
+def encode_signed_identity(identity: "GatewayIdentity", signing_key: bytes) -> str:
+    """Encode a gateway identity into an HMAC-SHA256 authenticated token."""
+
+    payload_b64 = _b64encode(canonical_json_str(identity.to_dict()).encode("utf-8"))
+    signature = _sign_payload(payload_b64, signing_key)
+    return f"{payload_b64}.{signature}"
+
+
+def sign_gateway_identity(controller: Any, identity: "GatewayIdentity") -> str:
+    """Sign a gateway identity with the controller-scoped server secret."""
+
+    return encode_signed_identity(identity, _gateway_signing_key(controller))
+
+
+def _parse_evidence_version(tool_payload: Mapping[str, Any]) -> tuple[int, str | None]:
+    """Resolve the positive integer Evidence.version for a tool response."""
+
+    raw = tool_payload.get("version")
+    status = str(tool_payload.get("status", "ok"))
+    if raw is None:
+        if status != "ok":
+            return 1, (
+                "report unavailable (payload version is None); Evidence.version recorded as 1 "
+                "with validity_status='unavailable'"
+            )
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "available tool report payload is missing a version",
+        )
+    if isinstance(raw, bool):
+        raise ProtocolError(ProtocolErrorCode.INVALID_VALUE, "tool report version must not be boolean")
+    if isinstance(raw, int):
+        if raw >= 1:
+            return raw, None
+        raise ProtocolError(ProtocolErrorCode.INVALID_VALUE, "tool report version must be a positive integer")
+    if isinstance(raw, str):
+        match = re.fullmatch(r"[vV]?(\d+)", raw.strip())
+        if match:
+            parsed = int(match.group(1))
+            if parsed >= 1:
+                return parsed, None
+    raise ProtocolError(
+        ProtocolErrorCode.INVALID_VALUE,
+        f"cannot parse positive integer version from tool report version {raw!r}",
+        details={"version": raw if isinstance(raw, (str, int)) else type(raw).__name__},
+    )
 
 _STALE_CODES = {
     ProtocolErrorCode.EPOCH_STALE,
@@ -106,15 +175,43 @@ class GatewayIdentity:
             "external": self.external,
         }
 
-    def encode(self) -> str:
-        return _b64encode(canonical_json_str(self.to_dict()).encode("utf-8"))
+    def encode(self, signing_key: bytes | None = None) -> str:
+        """Serialize this identity as a server-signed gateway token.
+
+        Unsigned client-serialized identities are never accepted by the
+        controlled gateway; callers must use :meth:`ControlEnforcedGateway.issue_token`
+        or pass the server-side signing key explicitly.
+        """
+
+        if signing_key is None:
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "gateway identity tokens must be issued and signed by the controlled gateway",
+                details={"reason": "server_signed_token_required"},
+            )
+        return encode_signed_identity(self, signing_key)
+
+    @staticmethod
+    def _parse_untrusted_payload(text: str) -> dict[str, Any]:
+        """Parse token payload without trusting it (used for diagnostics only)."""
+
+        value = text.strip()
+        parts = value.split(".")
+        if len(parts) == 2:
+            value = parts[0]
+        raw_bytes = _b64decode(value)
+        payload = json.loads(raw_bytes.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("payload is not an object")
+        return payload
 
     @classmethod
     def decode(cls, token: str | Mapping[str, Any]) -> "GatewayIdentity":
+        """Structurally decode a token payload; signature verification is done by the gateway."""
+
         if isinstance(token, str):
             try:
-                raw_bytes = _b64decode(token.strip())
-                payload = json.loads(raw_bytes.decode("utf-8"))
+                payload = cls._parse_untrusted_payload(token)
             except Exception as exc:
                 raise ProtocolError(
                     ProtocolErrorCode.INVALID_VALUE,
@@ -199,6 +296,105 @@ class ControlEnforcedGateway:
         self.external_allowed = bool(external_allowed)
         self.audit_log: list[dict[str, Any]] = []
         self._lock = threading.RLock()
+        self._signing_key = _gateway_signing_key(controller)
+
+    def issue_token(self, identity: GatewayIdentity | Mapping[str, Any]) -> str:
+        """Sign an identity for this gateway; clients can never mint/modify claims."""
+
+        if isinstance(identity, Mapping):
+            identity = GatewayIdentity.decode(identity)
+        if not isinstance(identity, GatewayIdentity):
+            raise ProtocolError(ProtocolErrorCode.INVALID_VALUE, "identity must be a GatewayIdentity")
+        self._check_scope_against_controller(identity, None)
+        return encode_signed_identity(identity, self._signing_key)
+
+    def _controller_declared_scope(self, harness: str | None) -> str | None:
+        if not harness:
+            return None
+        try:
+            caps = self.controller.registry.capabilities(harness)
+        except ProtocolError:
+            return None
+        return getattr(caps, "observation_scope", None)
+
+    def _check_scope_against_controller(self, identity: GatewayIdentity, harness: str | None) -> None:
+        declared = self._controller_declared_scope(harness)
+        if declared == "partial" and identity.observation_scope != "partial":
+            raise ProtocolError(
+                ProtocolErrorCode.OBSERVATION_SCOPE_FORBIDDEN,
+                "Capability is declared observation_scope='partial'; a 'full' gateway identity is forbidden",
+                details={
+                    "declared_observation_scope": declared,
+                    "requested_observation_scope": identity.observation_scope,
+                    "harness": harness,
+                    "identity": identity.summary(),
+                },
+            )
+        if identity.external and identity.observation_scope != "partial":
+            raise ProtocolError(
+                ProtocolErrorCode.OBSERVATION_SCOPE_FORBIDDEN,
+                "External free sessions must have observation_scope='partial'",
+                details={"identity": identity.summary()},
+            )
+
+    def _verify_token(self, identity_token: str | Mapping[str, Any]) -> GatewayIdentity:
+        """Verify server-side token integrity; rejects unsigned or tampered tokens."""
+
+        if isinstance(identity_token, Mapping):
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "gateway identity must be a server-signed token string",
+                details={"reason": "unsigned_identity_rejected"},
+            )
+        if not isinstance(identity_token, str) or not identity_token.strip():
+            raise ProtocolError(ProtocolErrorCode.INVALID_VALUE, "gateway identity token is missing")
+        raw = identity_token.strip()
+        parts = raw.split(".")
+        if len(parts) != 2:
+            # Legacy/forged unsigned payload: still surface an explicit scope violation when applicable.
+            try:
+                untrusted = GatewayIdentity._parse_untrusted_payload(raw)
+            except Exception:
+                untrusted = None
+            if isinstance(untrusted, dict):
+                declared_scope = untrusted.get("observation_scope", "full")
+                if untrusted.get("external") is True and declared_scope != "partial":
+                    raise ProtocolError(
+                        ProtocolErrorCode.OBSERVATION_SCOPE_FORBIDDEN,
+                        "External free sessions must have observation_scope='partial'; claiming 'full' is forbidden",
+                        details={"reason": "unsigned_external_full_token_rejected"},
+                    )
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "gateway identity token is not a server-signed token",
+                details={"reason": "unsigned_or_malformed_token"},
+            )
+        payload_b64, signature_b64 = parts
+        try:
+            payload = json.loads(_b64decode(payload_b64).decode("utf-8"))
+        except Exception as exc:
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "gateway identity token payload is malformed",
+                details={"reason": type(exc).__name__},
+            ) from exc
+        if not isinstance(payload, dict):
+            raise ProtocolError(ProtocolErrorCode.INVALID_VALUE, "gateway identity payload must be an object")
+        # Explicit scope refusal even for tampered-but-well-shaped claims.
+        if payload.get("external") is True and payload.get("observation_scope", "full") != "partial":
+            raise ProtocolError(
+                ProtocolErrorCode.OBSERVATION_SCOPE_FORBIDDEN,
+                "External free sessions must have observation_scope='partial'; claiming 'full' is forbidden",
+                details={"reason": "external_full_token_rejected"},
+            )
+        expected_sig = _sign_payload(payload_b64, self._signing_key)
+        if not hmac.compare_digest(signature_b64, expected_sig):
+            raise ProtocolError(
+                ProtocolErrorCode.INVALID_VALUE,
+                "gateway identity token signature verification failed",
+                details={"reason": "invalid_token_signature"},
+            )
+        return GatewayIdentity.decode(payload)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -325,6 +521,8 @@ class ControlEnforcedGateway:
             raise
         if session.token.token != identity.lease_token or session.token.epoch != identity.epoch:
             raise self._stale_error(identity, reason="actor_session_token_mismatch")
+        # Cross-check controller-side declared observation scope for this session/harness.
+        self._check_scope_against_controller(identity, session.harness)
         return session
 
     @staticmethod
@@ -354,7 +552,7 @@ class ControlEnforcedGateway:
             identity: GatewayIdentity | None = None
             instrument_id = None
             try:
-                identity = GatewayIdentity.decode(identity_token)
+                identity = self._verify_token(identity_token)
                 args = dict(arguments or {})
                 if action != TOOL_NAME:
                     raise ProtocolError(
@@ -445,12 +643,13 @@ class ControlEnforcedGateway:
                 now_str = format_utc_rfc3339(now_dt)
                 status = str(tool_payload.get("status", "ok"))
                 version = tool_payload.get("version")
+                evidence_version, evidence_version_note = _parse_evidence_version(tool_payload)
                 batches = list(tool_payload.get("applicable_batches") or [])
                 evidence_raw = {
                     "schema_version": "1.0.0",
                     "evidence_id": f"ev_{operation_id}",
                     "source_id": instrument_id,
-                    "version": 1,
+                    "version": evidence_version,
                     "scope": {
                         "domain": "materials",
                         "instrument_id": instrument_id,
@@ -484,6 +683,8 @@ class ControlEnforcedGateway:
                     "cost": self.tool_cost,
                     "budget_remaining": resolved.receipt.budget_remaining,
                     "evidence_id": evidence_raw["evidence_id"],
+                    "evidence_version": evidence_version,
+                    "evidence_version_note": evidence_version_note,
                     "evidence": evidence.to_canonical_dict(),
                     "observation_scope": identity.observation_scope,
                     "external": identity.external,
@@ -536,6 +737,8 @@ class ControlEnforcedGateway:
                     "receipt_id": resolved.receipt.receipt_id,
                     "receipt": resolved.receipt.to_canonical_dict(),
                     "evidence_id": evidence_raw["evidence_id"],
+                    "evidence_version": evidence_version,
+                    "evidence_version_note": evidence_version_note,
                     "evidence": evidence.to_canonical_dict(),
                     "observation_event_id": commit.event.event_id,
                     "observation_event_seq": commit.event.seq,

@@ -250,6 +250,63 @@ def parse_submission_reply(text: str, *, scenario_id: str, stage: int) -> dict[s
     return obj
 
 
+def run_public_attempt_loop(
+    *,
+    max_attempts: int,
+    run_once: Any,
+    log: Any = None,
+) -> dict[str, Any]:
+    """Run submission attempts using only public validation outcomes.
+
+    ``run_once(attempt)`` must return a mapping with optional keys:
+    ``run_result``, ``trace``, ``submission``, ``error`` and any producer
+    extras.  Retries are permitted only when ``error`` is non-empty (public
+    JSON/structural parse failure or a missing publicly required action);
+    every attempt trace is preserved in order.  This helper accepts no grader
+    or private answer source, so an inference loop built on it cannot consult
+    private grading to decide whether to retry.
+    """
+
+    limit = max(1, int(max_attempts))
+    traces: list[dict[str, Any]] = []
+    retry_errors: list[str] = []
+    last_outcome: dict[str, Any] = {}
+    last_result: Any = None
+    for attempt in range(1, limit + 1):
+        outcome = dict(run_once(attempt))
+        last_outcome = outcome
+        trace = outcome.get("trace")
+        if trace is not None:
+            traces.append(trace)
+        if outcome.get("run_result") is not None:
+            last_result = outcome.get("run_result")
+        submission = outcome.get("submission")
+        error = outcome.get("error")
+        if submission is not None and not error:
+            return {
+                "submission": submission,
+                "run_result": last_result,
+                "attempts": len(traces),
+                "traces": traces,
+                "error": None,
+                "retry_errors": retry_errors,
+                "outcome": outcome,
+            }
+        error_text = str(error or "public submission validation failed")
+        retry_errors.append(error_text)
+        if log is not None:
+            log(f"attempt {attempt} failed public validation: {error_text}")
+    return {
+        "submission": None,
+        "run_result": last_result,
+        "attempts": len(traces),
+        "traces": traces,
+        "error": retry_errors[-1] if retry_errors else "no attempts run",
+        "retry_errors": retry_errors,
+        "outcome": last_outcome,
+    }
+
+
 def collect_gateway_evidence(
     controller: ControlController,
     scope: Any,

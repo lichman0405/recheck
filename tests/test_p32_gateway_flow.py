@@ -187,7 +187,7 @@ def test_gateway_success_writes_operation_receipt_evidence_and_deducts_budget(tm
             run_dir = copy_workspace_isolated(session.workspace.root, tmp_path / "run")
             install_gateway_client(run_dir)
             rc, response, stderr = _run_client_script(
-                run_dir, server.url, identity.encode(), "fetch_instrument_report", revoked
+                run_dir, server.url, gateway.issue_token(identity), "fetch_instrument_report", revoked
             )
         assert rc == 0
         assert stderr == ""
@@ -226,7 +226,7 @@ def test_gateway_success_writes_operation_receipt_evidence_and_deducts_budget(tm
         before_no_stage = ledger_state_snapshot(controller, scope)
         blocked_gateway = ControlEnforcedGateway(controller, scenario, stage2_released=False, expected_scope=scope)
         with pytest.raises(ProtocolError) as exc_stage:
-            blocked_gateway.call_tool(identity.encode(), "fetch_instrument_report", {"instrument_id": revoked})
+            blocked_gateway.call_tool(gateway.issue_token(identity), "fetch_instrument_report", {"instrument_id": revoked})
         assert exc_stage.value.code == ProtocolErrorCode.CONTROL_INVALID_STATE
         assert ledger_state_snapshot(controller, scope) == before_no_stage
         # Invalid action / instrument never consume budget.
@@ -236,7 +236,7 @@ def test_gateway_success_writes_operation_receipt_evidence_and_deducts_budget(tm
             ("fetch_instrument_report", {}),
         ):
             with pytest.raises(ProtocolError) as exc_bad:
-                gateway.call_tool(identity.encode(), action, arguments)
+                gateway.call_tool(gateway.issue_token(identity), action, arguments)
             assert exc_bad.value.code == ProtocolErrorCode.INVALID_VALUE
             assert ledger_state_snapshot(controller, scope) == before_no_stage
         # Malformed/missing identity tokens are rejected without ledger writes.
@@ -259,7 +259,7 @@ def test_gateway_budget_exhaustion_concurrency_and_second_query(tmp_path: Path) 
                     pool.submit(
                         request_gateway,
                         server.url,
-                        identity.encode(),
+                        gateway.issue_token(identity),
                         "fetch_instrument_report",
                         {"instrument_id": "inst_1"},
                     )
@@ -306,7 +306,7 @@ def test_gateway_stale_epoch_and_token_rejections_have_zero_ledger_side_effects(
                 ),
             ]
             for bad in bad_identities:
-                resp = request_gateway(server.url, bad.encode(), "fetch_instrument_report", {"instrument_id": "inst_1"})
+                resp = request_gateway(server.url, gateway.issue_token(bad), "fetch_instrument_report", {"instrument_id": "inst_1"})
                 assert resp["ok"] is False
                 assert resp["error_code"] == ProtocolErrorCode.LEASE_STALE_EPOCH.value
                 assert ledger_state_snapshot(controller, scope) == before
@@ -320,7 +320,7 @@ def test_gateway_stale_epoch_and_token_rejections_have_zero_ledger_side_effects(
             )
             assert takeover.status == "applied" and takeover.epoch_after == 2
             before_after_takeover = ledger_state_snapshot(controller, scope)
-            resp = request_gateway(server.url, identity.encode(), "fetch_instrument_report", {"instrument_id": "inst_1"})
+            resp = request_gateway(server.url, gateway.issue_token(identity), "fetch_instrument_report", {"instrument_id": "inst_1"})
             assert resp["ok"] is False
             assert resp["error_code"] == ProtocolErrorCode.LEASE_STALE_EPOCH.value
             assert ledger_state_snapshot(controller, scope) == before_after_takeover
@@ -335,7 +335,7 @@ def test_gateway_stale_epoch_and_token_rejections_have_zero_ledger_side_effects(
         assert pause_receipt.status == "applied"
         before_pause_stale = ledger_state_snapshot(controller, scope)
         with pytest.raises(ProtocolError) as exc_paused:
-            gateway.call_tool(identity.encode(), "fetch_instrument_report", {"instrument_id": "inst_1"})
+            gateway.call_tool(gateway.issue_token(identity), "fetch_instrument_report", {"instrument_id": "inst_1"})
         assert exc_paused.value.code == ProtocolErrorCode.LEASE_STALE_EPOCH
         assert ledger_state_snapshot(controller, scope) == before_pause_stale
         assert controller.inspect(scope)["paused"] is True
@@ -520,12 +520,12 @@ def test_handoff_restore_budget_continuity_and_independent_offline_regrade(tmp_p
         dst_identity = _identity_for(dst_session)
         with start_gateway(gateway) as server:
             before_stale = ledger_state_snapshot(controller, scope)
-            stale_resp = request_gateway(server.url, old_identity.encode(), "fetch_instrument_report", {"instrument_id": revoked})
+            stale_resp = request_gateway(server.url, gateway.issue_token(old_identity), "fetch_instrument_report", {"instrument_id": revoked})
             assert stale_resp["ok"] is False and stale_resp["error_code"] == ProtocolErrorCode.LEASE_STALE_EPOCH.value
             assert ledger_state_snapshot(controller, scope) == before_stale
             run_dir = copy_workspace_isolated(dst_session.workspace.root, tmp_path / "run_dst")
             install_gateway_client(run_dir)
-            rc, response, _ = _run_client_script(run_dir, server.url, dst_identity.encode(), "fetch_instrument_report", revoked)
+            rc, response, _ = _run_client_script(run_dir, server.url, gateway.issue_token(dst_identity), "fetch_instrument_report", revoked)
             assert rc == 0 and response["ok"] is True
             assert response["version"] == scenario.revision_new_version
             assert response["budget_remaining"] == 1
@@ -811,7 +811,7 @@ def test_gateway_operations_survive_controller_restart_and_ledger_recovery(tmp_p
         identity = _identity_for(session)
         gateway = ControlEnforcedGateway(controller, scenario, stage2_released=True, expected_scope=scope)
         with start_gateway(gateway) as server:
-            resp = request_gateway(server.url, identity.encode(), "fetch_instrument_report", {"instrument_id": "inst_1"})
+            resp = request_gateway(server.url, gateway.issue_token(identity), "fetch_instrument_report", {"instrument_id": "inst_1"})
         assert resp["ok"] is True
         op_id = resp["operation_id"]
         receipt_id = resp["receipt_id"]
@@ -834,7 +834,7 @@ def test_gateway_operations_survive_controller_restart_and_ledger_recovery(tmp_p
         identity2 = _identity_for(session2)
         gateway2 = ControlEnforcedGateway(reopened, scenario, stage2_released=True, expected_scope=scope)
         with start_gateway(gateway2) as server:
-            resp2 = request_gateway(server.url, identity2.encode(), "fetch_instrument_report", {"instrument_id": "inst_1"})
+            resp2 = request_gateway(server.url, gateway2.issue_token(identity2), "fetch_instrument_report", {"instrument_id": "inst_1"})
         assert resp2["ok"] is True and resp2["budget_remaining"] == 0
         evidence2 = collect_gateway_evidence(reopened, scope, scenario)
         assert evidence2["query_count"] == 2
