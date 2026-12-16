@@ -24,6 +24,18 @@ uv run recheck doctor
 uv run pytest
 ```
 
+## Core Ledger (P1.1)
+
+`recheck.core` provides a SQLite WAL authoritative event ledger with
+content-addressed objects, transactional outbox, leases/epochs, idempotency
+keys, budgets, external-operation intent/result records, crash recovery, and
+state-view rebuild from events. See `docs/LEDGER_V1.md` for the full contract
+and fault-injection points.
+
+```bash
+uv run --offline pytest -ra -v
+```
+
 ## Pinned Upstream Baselines
 
 `recheck doctor` checks the following optional sibling repositories (if present) against their pinned `main` commits without making any network or cloud calls:
