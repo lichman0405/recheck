@@ -1197,3 +1197,341 @@ def test_mixed_workload_state_view_and_budget_invariants(tmp_path: Path) -> None
     assert projected.state_digest == rebuilt.digest
     assert total == len(led.fetch_outbox(0))
     assert receipt_count >= 1
+
+
+def _object_tree_snapshot(led: Ledger) -> dict[str, bytes]:
+    root = led.objects.root
+    if not root.exists():
+        return {}
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_rejected_writes_do_not_archive_objects(tmp_path: Path) -> None:
+    clock = FakeClock()
+    led = Ledger(tmp_path / "store", clock=clock)
+    try:
+        t1 = led.acquire_lease("exp-rej", "main", "ep-1", "owner-1", ttl_seconds=60.0).to_token()
+        led.initialize_budget(t1, amount=10, idempotency_key="init-rej", expected_version=0)
+        t2 = led.takeover_lease("exp-rej", "main", "ep-1", "owner-2", ttl_seconds=60.0).to_token()
+
+        rejected_calls = (
+            (
+                ProtocolErrorCode.EPOCH_STALE,
+                lambda: led.record_receipt(
+                    t1,
+                    idempotency_key="stale-receipt-object",
+                    tool_name="t",
+                    input_hash=HASH_A,
+                    cost=1,
+                    expected_version=1,
+                    payload_bytes=b"STALE_RECEIPT_OBJECT",
+                ),
+            ),
+            (
+                ProtocolErrorCode.EPOCH_STALE,
+                lambda: led.begin_operation(
+                    t1,
+                    operation_id="op-stale-object",
+                    idempotency_key="stale-operation-object",
+                    tool_name="t",
+                    input_hash=HASH_A,
+                    cost=1,
+                    expected_version=1,
+                    payload_bytes=b"STALE_OPERATION_OBJECT",
+                ),
+            ),
+            (
+                ProtocolErrorCode.VERSION_CONFLICT,
+                lambda: led.record_receipt(
+                    t2,
+                    idempotency_key="version-receipt-object",
+                    tool_name="t",
+                    input_hash=HASH_A,
+                    cost=1,
+                    expected_version=0,
+                    payload_bytes=b"VERSION_RECEIPT_OBJECT",
+                ),
+            ),
+            (
+                ProtocolErrorCode.VERSION_CONFLICT,
+                lambda: led.begin_operation(
+                    t2,
+                    operation_id="op-version-object",
+                    idempotency_key="version-operation-object",
+                    tool_name="t",
+                    input_hash=HASH_A,
+                    cost=1,
+                    expected_version=0,
+                    payload_bytes=b"VERSION_OPERATION_OBJECT",
+                ),
+            ),
+            (
+                ProtocolErrorCode.BUDGET_EXCEEDED,
+                lambda: led.record_receipt(
+                    t2,
+                    idempotency_key="overbudget-receipt-object",
+                    tool_name="t",
+                    input_hash=HASH_A,
+                    cost=99,
+                    expected_version=1,
+                    payload_bytes=b"OVERBUDGET_RECEIPT_OBJECT",
+                ),
+            ),
+            (
+                ProtocolErrorCode.BUDGET_EXCEEDED,
+                lambda: led.begin_operation(
+                    t2,
+                    operation_id="op-overbudget-object",
+                    idempotency_key="overbudget-operation-object",
+                    tool_name="t",
+                    input_hash=HASH_A,
+                    cost=99,
+                    expected_version=1,
+                    payload_bytes=b"OVERBUDGET_OPERATION_OBJECT",
+                ),
+            ),
+            (
+                ProtocolErrorCode.INVALID_VALUE,
+                lambda: led.record_receipt(
+                    t2,
+                    idempotency_key="invalid-cost-object",
+                    tool_name="t",
+                    input_hash=HASH_A,
+                    cost=-1,
+                    expected_version=1,
+                    payload_bytes=b"INVALID_COST_OBJECT",
+                ),
+            ),
+        )
+        for expected_code, call in rejected_calls:
+            with pytest.raises(ProtocolError) as exc:
+                call()
+            assert exc.value.code == expected_code
+
+        # Expired lease (separate scope) with both write entry points.
+        t_exp = led.acquire_lease("exp-expired", "main", "ep-1", "owner-exp", ttl_seconds=5.0).to_token()
+        led.initialize_budget(t_exp, amount=2, idempotency_key="init-expired", expected_version=0)
+        clock.advance(10.0)
+        expired_calls = (
+            lambda: led.record_receipt(
+                t_exp,
+                idempotency_key="expired-receipt-object",
+                tool_name="t",
+                input_hash=HASH_A,
+                cost=1,
+                expected_version=1,
+                payload_bytes=b"EXPIRED_RECEIPT_OBJECT",
+            ),
+            lambda: led.begin_operation(
+                t_exp,
+                operation_id="op-expired-object",
+                idempotency_key="expired-operation-object",
+                tool_name="t",
+                input_hash=HASH_A,
+                cost=1,
+                expected_version=1,
+                payload_bytes=b"EXPIRED_OPERATION_OBJECT",
+            ),
+        )
+        for call in expired_calls:
+            with pytest.raises(ProtocolError) as exc_expired:
+                call()
+            assert exc_expired.value.code == ProtocolErrorCode.LEASE_EXPIRED
+
+        assert not led.objects.root.exists()
+        report = led.recover()
+        assert report.orphan_objects == ()
+        assert report.missing_objects == ()
+        assert report.corrupted_objects == ()
+        led.assert_view_consistent()
+    finally:
+        led.close()
+
+
+def test_idempotent_replay_and_conflict_do_not_archive_objects(tmp_path: Path) -> None:
+    clock = FakeClock()
+    led = Ledger(tmp_path / "store", clock=clock)
+    try:
+        token = led.acquire_lease("exp-idem-obj", "main", "ep-1", "owner-1", ttl_seconds=60.0).to_token()
+        led.initialize_budget(token, amount=10, idempotency_key="init-idem-obj", expected_version=0)
+
+        receipt_payload = b"COMMITTED_RECEIPT_OBJECT"
+        receipt_params = dict(
+            idempotency_key="receipt-object-key",
+            tool_name="t",
+            input_hash=HASH_A,
+            cost=1,
+            expected_version=1,
+            payload={"kind": "receipt-object"},
+            payload_bytes=receipt_payload,
+        )
+        first = led.record_receipt(token, **receipt_params)
+        assert not first.replayed
+        receipt_digest = hashlib.sha256(receipt_payload).hexdigest()
+        assert first.event.payload_ref == f"objects/{receipt_digest[:2]}/{receipt_digest[2:]}"
+        snapshot_after_receipt = _object_tree_snapshot(led)
+        assert sorted(snapshot_after_receipt.values()) == [receipt_payload]
+
+        # Exact replay reuses the existing object and writes nothing new.
+        replay = led.record_receipt(token, **receipt_params)
+        assert replay.replayed is True
+        assert replay.receipt.receipt_id == first.receipt.receipt_id
+        assert _object_tree_snapshot(led) == snapshot_after_receipt
+
+        # Same idempotency key with a different payload object is rejected before archiving.
+        with pytest.raises(ProtocolError) as exc_conflict:
+            led.record_receipt(token, **{**receipt_params, "payload_bytes": b"CONFLICT_RECEIPT_OBJECT"})
+        assert exc_conflict.value.code == ProtocolErrorCode.IDEMPOTENCY_KEY_CONFLICT
+        assert _object_tree_snapshot(led) == snapshot_after_receipt
+
+        op_payload = b"COMMITTED_OPERATION_OBJECT"
+        op_params = dict(
+            operation_id="op-object-key",
+            idempotency_key="operation-object-key",
+            tool_name="t",
+            input_hash=HASH_B,
+            cost=1,
+            expected_version=2,
+            payload={"kind": "operation-object"},
+            payload_bytes=op_payload,
+        )
+        first_op = led.begin_operation(token, **op_params)
+        assert not first_op.replayed
+        assert first_op.operation is not None
+        op_digest = hashlib.sha256(op_payload).hexdigest()
+        assert first_op.event.payload_ref == f"objects/{op_digest[:2]}/{op_digest[2:]}"
+        snapshot_after_op = _object_tree_snapshot(led)
+        assert sorted(snapshot_after_op.values()) == sorted([receipt_payload, op_payload])
+
+        replay_op = led.begin_operation(token, **op_params)
+        assert replay_op.replayed is True
+        assert replay_op.receipt.receipt_id == first_op.receipt.receipt_id
+        assert _object_tree_snapshot(led) == snapshot_after_op
+
+        with pytest.raises(ProtocolError) as exc_op_conflict:
+            led.begin_operation(token, **{**op_params, "payload_bytes": b"CONFLICT_OPERATION_OBJECT"})
+        assert exc_op_conflict.value.code == ProtocolErrorCode.IDEMPOTENCY_KEY_CONFLICT
+        assert _object_tree_snapshot(led) == snapshot_after_op
+
+        report = led.recover()
+        assert report.orphan_objects == ()
+        assert report.missing_objects == ()
+        assert report.corrupted_objects == ()
+        led.assert_view_consistent()
+    finally:
+        led.close()
+
+
+def test_non_finite_lease_ttl_rejected_without_state_change(tmp_path: Path) -> None:
+    clock = FakeClock()
+    led = Ledger(tmp_path / "store", clock=clock)
+    try:
+        bad_ttls = (float("nan"), float("inf"), float("-inf"))
+        for index, bad_ttl in enumerate(bad_ttls):
+            with pytest.raises(ProtocolError) as exc_acquire:
+                led.acquire_lease("exp-bad-ttl", "main", f"ep-{index}", "owner-bad", ttl_seconds=bad_ttl)
+            assert exc_acquire.value.code == ProtocolErrorCode.NON_FINITE_NUMBER
+
+        # Failed acquires created no lease row: a valid acquire starts at epoch 1.
+        valid_lease = led.acquire_lease(
+            "exp-bad-ttl", "main", "ep-0", "owner-valid", ttl_seconds=50.0
+        )
+        token = valid_lease.to_token()
+        assert valid_lease.epoch == 1
+        assert valid_lease.expires_at == pytest.approx(clock.now + 50.0)
+        led.initialize_budget(token, amount=2, idempotency_key="init-ttl", expected_version=0)
+
+        for bad_ttl in bad_ttls:
+            with pytest.raises(ProtocolError) as exc_renew:
+                led.renew_lease(token, ttl_seconds=bad_ttl)
+            assert exc_renew.value.code == ProtocolErrorCode.NON_FINITE_NUMBER
+
+        # Rejected renewals left the original expiry untouched.
+        clock.advance(45.0)
+        ok = led.record_receipt(
+            token,
+            idempotency_key="ttl-still-active",
+            tool_name="t",
+            input_hash=HASH_A,
+            cost=1,
+            expected_version=1,
+        )
+        assert not ok.replayed
+        clock.advance(6.0)
+        with pytest.raises(ProtocolError) as exc_expired:
+            led.record_receipt(
+                token,
+                idempotency_key="ttl-now-expired",
+                tool_name="t",
+                input_hash=HASH_B,
+                cost=1,
+                expected_version=2,
+            )
+        assert exc_expired.value.code == ProtocolErrorCode.LEASE_EXPIRED
+
+        for invalid_ttl in (0.0, -1.0, True, "30"):
+            with pytest.raises(ProtocolError) as exc_invalid:
+                led.acquire_lease("exp-bad-ttl", "main", "ep-valid", "o", ttl_seconds=invalid_ttl)  # type: ignore[arg-type]
+            assert exc_invalid.value.code == ProtocolErrorCode.INVALID_VALUE
+        led.assert_view_consistent()
+    finally:
+        led.close()
+
+
+def test_release_lease_requires_matching_owner_and_keeps_lease_active(tmp_path: Path) -> None:
+    clock = FakeClock()
+    led = Ledger(tmp_path / "store", clock=clock)
+    try:
+        lease = led.acquire_lease("exp-release", "main", "ep-1", "real-owner", ttl_seconds=60.0)
+        token = lease.to_token()
+        ledger = led.initialize_budget(token, amount=2, idempotency_key="init-release", expected_version=0)
+        assert not ledger.replayed
+
+        forged = LeaseToken(
+            experiment_id=lease.experiment_id,
+            branch_id=lease.branch_id,
+            episode_id=lease.episode_id,
+            owner="wrong-owner",
+            token=lease.token,
+            epoch=lease.epoch,
+        )
+        with pytest.raises(ProtocolError) as exc_forged:
+            led.release_lease(forged)
+        assert exc_forged.value.code == ProtocolErrorCode.LEASE_NOT_HELD
+
+        # Original lease is still active: renewal and writes succeed.
+        renewed = led.renew_lease(token, ttl_seconds=30.0)
+        assert renewed.owner == "real-owner"
+        assert renewed.epoch == lease.epoch
+        committed = led.record_receipt(
+            token,
+            idempotency_key="release-active-write",
+            tool_name="t",
+            input_hash=HASH_A,
+            cost=1,
+            expected_version=1,
+        )
+        assert not committed.replayed
+
+        # The true holder can still release the lease.
+        led.release_lease(token)
+        with pytest.raises(ProtocolError) as exc_released:
+            led.record_receipt(
+                token,
+                idempotency_key="release-after-write",
+                tool_name="t",
+                input_hash=HASH_B,
+                cost=1,
+                expected_version=2,
+            )
+        assert exc_released.value.code == ProtocolErrorCode.LEASE_NOT_HELD
+        with pytest.raises(ProtocolError) as exc_release_again:
+            led.release_lease(token)
+        assert exc_release_again.value.code == ProtocolErrorCode.LEASE_NOT_HELD
+        led.assert_view_consistent()
+    finally:
+        led.close()

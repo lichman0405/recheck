@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import datetime as dt
 import json
+import math
 from pathlib import Path
 import secrets
 import sqlite3
@@ -246,6 +247,42 @@ def _require_bool(value: Any, name: str) -> bool:
             details={"field": name},
         )
     return value
+
+
+def _require_ttl_seconds(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "ttl_seconds must be a positive finite number",
+            details={"field": "ttl_seconds"},
+        )
+    if not math.isfinite(value):
+        raise ProtocolError(
+            ProtocolErrorCode.NON_FINITE_NUMBER,
+            "ttl_seconds must be finite",
+            details={"field": "ttl_seconds"},
+        )
+    if value <= 0:
+        raise ProtocolError(
+            ProtocolErrorCode.INVALID_VALUE,
+            "ttl_seconds must be a positive number",
+            details={"field": "ttl_seconds"},
+        )
+    try:
+        ttl = float(value)
+    except OverflowError as exc:
+        raise ProtocolError(
+            ProtocolErrorCode.NON_FINITE_NUMBER,
+            "ttl_seconds must be finite",
+            details={"field": "ttl_seconds"},
+        ) from exc
+    if not math.isfinite(ttl):
+        raise ProtocolError(
+            ProtocolErrorCode.NON_FINITE_NUMBER,
+            "ttl_seconds must be finite",
+            details={"field": "ttl_seconds"},
+        )
+    return ttl
 
 
 class Ledger:
@@ -837,12 +874,7 @@ class Ledger:
             _require_non_empty_str(episode_id, "episode_id"),
         )
         _require_non_empty_str(owner, "owner")
-        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or ttl_seconds <= 0:
-            raise ProtocolError(
-                ProtocolErrorCode.INVALID_VALUE,
-                "ttl_seconds must be a positive number",
-                details={"field": "ttl_seconds"},
-            )
+        ttl = _require_ttl_seconds(ttl_seconds)
         now = float(self._clock())
         with self._write_tx() as conn:
             row = conn.execute(
@@ -862,7 +894,7 @@ class Ledger:
             else:
                 epoch = 1
             token = secrets.token_hex(24)
-            expires_at = now + float(ttl_seconds)
+            expires_at = now + ttl
             conn.execute(
                 "INSERT INTO leases("
                 "experiment_id, branch_id, episode_id, owner, token, epoch, "
@@ -905,12 +937,7 @@ class Ledger:
     def renew_lease(self, token: LeaseToken, *, ttl_seconds: float = 30.0) -> Lease:
         if not isinstance(token, LeaseToken):
             raise ProtocolError(ProtocolErrorCode.LEASE_NOT_HELD, "A LeaseToken is required to renew")
-        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or ttl_seconds <= 0:
-            raise ProtocolError(
-                ProtocolErrorCode.INVALID_VALUE,
-                "ttl_seconds must be a positive number",
-                details={"field": "ttl_seconds"},
-            )
+        ttl = _require_ttl_seconds(ttl_seconds)
         now = float(self._clock())
         with self._write_tx() as conn:
             row = conn.execute(
@@ -934,7 +961,7 @@ class Ledger:
                 raise ProtocolError(ProtocolErrorCode.LEASE_NOT_HELD, "Lease token does not match active lease")
             if now >= float(row["expires_at"]):
                 raise ProtocolError(ProtocolErrorCode.LEASE_EXPIRED, "Lease has expired and cannot be renewed")
-            expires_at = now + float(ttl_seconds)
+            expires_at = now + ttl
             conn.execute(
                 "UPDATE leases SET expires_at=? "
                 "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
@@ -956,7 +983,7 @@ class Ledger:
             raise ProtocolError(ProtocolErrorCode.LEASE_NOT_HELD, "A LeaseToken is required to release")
         with self._write_tx() as conn:
             row = conn.execute(
-                "SELECT token, epoch, revoked FROM leases "
+                "SELECT owner, token, epoch, revoked FROM leases "
                 "WHERE experiment_id=? AND branch_id=? AND episode_id=?",
                 self._scope_params(token.scope),
             ).fetchone()
@@ -964,7 +991,11 @@ class Ledger:
                 raise ProtocolError(ProtocolErrorCode.LEASE_NOT_HELD, "No active lease to release")
             if token.epoch < int(row["epoch"]):
                 raise ProtocolError(ProtocolErrorCode.EPOCH_STALE, "Stale epoch cannot release current lease")
-            if token.epoch != int(row["epoch"]) or row["token"] != token.token:
+            if (
+                token.epoch != int(row["epoch"])
+                or row["token"] != token.token
+                or row["owner"] != token.owner
+            ):
                 raise ProtocolError(ProtocolErrorCode.LEASE_NOT_HELD, "Lease token does not match active lease")
             conn.execute(
                 "UPDATE leases SET revoked=1 WHERE experiment_id=? AND branch_id=? AND episode_id=?",
@@ -1136,9 +1167,11 @@ class Ledger:
                 "payload must be JSON-compatible; use payload_bytes for raw bytes",
             )
         payload_hash = canonical_hash(payload) if payload is not None else None
+        payload_raw: bytes | None = None
         payload_ref_obj: ObjectRef | None = None
         if payload_bytes is not None:
-            payload_ref_obj = self.objects.put_bytes(bytes(payload_bytes))
+            payload_raw = bytes(payload_bytes)
+            payload_ref_obj = self.objects.ref_for_bytes(payload_raw)
         object_digest = payload_ref_obj.digest if payload_ref_obj is not None else None
         scope = token.scope
         fingerprint = canonical_hash(
@@ -1257,6 +1290,8 @@ class Ledger:
                     created_at=now_str,
                 )
                 if payload_ref_obj is not None:
+                    assert payload_raw is not None
+                    self.objects.put_bytes(payload_raw)
                     self._fire(fault_hook, "after_object_archive_before_commit")
                 result = CommitResult(event=event, receipt=receipt, operation=None, replayed=False)
         assert result is not None
@@ -1299,9 +1334,11 @@ class Ledger:
                 "payload must be JSON-compatible; use payload_bytes for raw bytes",
             )
         payload_hash = canonical_hash(payload) if payload is not None else None
+        payload_raw: bytes | None = None
         payload_ref_obj: ObjectRef | None = None
         if payload_bytes is not None:
-            payload_ref_obj = self.objects.put_bytes(bytes(payload_bytes))
+            payload_raw = bytes(payload_bytes)
+            payload_ref_obj = self.objects.ref_for_bytes(payload_raw)
         object_digest = payload_ref_obj.digest if payload_ref_obj is not None else None
         scope = token.scope
         fingerprint = canonical_hash(
@@ -1437,6 +1474,8 @@ class Ledger:
                     created_at=now_str,
                 )
                 if payload_ref_obj is not None:
+                    assert payload_raw is not None
+                    self.objects.put_bytes(payload_raw)
                     self._fire(fault_hook, "after_object_archive_before_commit")
                 result = CommitResult(event=event, receipt=receipt, operation=operation, replayed=False)
         assert result is not None

@@ -63,16 +63,31 @@ Each write method executes a single `BEGIN IMMEDIATE` transaction that:
 6. Appends the validated `Event` (`seq = expected_version + 1`) and one outbox
    row (`recheck.events.v1`) in the same transaction, and advances the scope
    version.
+7. For `record_receipt` / `begin_operation` calls carrying `payload_bytes`, only
+   computes the in-memory `ObjectRef` fingerprint/digest before the transaction.
+   The object is archived with `ObjectStore.put_bytes()` inside the transaction
+   only after lease/epoch, idempotency (non-replay), `expected_version`, budget,
+   and protocol validation have all passed, immediately before
+   `after_object_archive_before_commit` and `COMMIT`. Rejected calls (stale
+   epoch, expired lease, version conflict, budget exceeded, idempotency
+   conflict, validation error) and idempotent replays perform zero disk writes
+   under `objects/`.
 
 ## 4. Leases
 
 - `acquire_lease(exp, branch, ep, owner, ttl_seconds, force=False)`: exclusive
   acquire; rejects with `RECHECK_E_LEASE_HELD` if an active lease exists unless
-  `force=True` (or `takeover_lease`). Every acquire after release/expiry/takeover
+  `force=True` (or `takeover_lease`). `ttl_seconds` must be a positive finite
+  number; non-finite values (`NaN`, `Inf`, `-Inf`) raise
+  `RECHECK_E_NON_FINITE_NUMBER`, and other non-positive/invalid values raise
+  `RECHECK_E_INVALID_VALUE`. Every acquire after release/expiry/takeover
   increments `epoch` and issues a new random token.
-- `renew_lease(token, ttl_seconds)`: validates holder/epoch/expiry and extends
-  `expires_at` without changing epoch.
-- `release_lease(token)`: marks the lease revoked.
+- `renew_lease(token, ttl_seconds)`: validates holder/epoch/expiry and
+  `ttl_seconds` (same positive-finite rule) and extends `expires_at` without
+  changing epoch.
+- `release_lease(token)`: validates holder (`owner`), token string, and epoch,
+  then marks the lease revoked. A mismatched owner raises
+  `RECHECK_E_LEASE_NOT_HELD` and leaves the active lease untouched.
 - Any write using a previous epoch's token is rejected with
   `RECHECK_E_EPOCH_STALE`; forged/revoked/non-holder tokens raise
   `RECHECK_E_LEASE_NOT_HELD`; expired leases raise `RECHECK_E_LEASE_EXPIRED`.
