@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import datetime as dt
 import json
 from pathlib import Path
 from typing import Any
@@ -417,3 +418,92 @@ def test_cli_validate_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     err_payload = json.loads(capsys.readouterr().out)
     assert err_payload["ok"] is False
     assert err_payload["error_code"] == ProtocolErrorCode.UNKNOWN_FIELD.value
+
+
+def test_writer_rejects_bypassed_or_mutated_model_instances_without_writing(tmp_path: Path) -> None:
+    """Regression for Codex P0.2 review #1: model_copy, model_construct, nested bypass, and mutated payload."""
+    golden = _load_golden()
+    ev_raw_a = golden["materials_abc_samples"]["A"]["Event"][0]
+    ev_raw_b = golden["materials_abc_samples"]["B"]["Event"][0]
+    evidence_raw = golden["materials_abc_samples"]["A"]["Evidence"][0]
+
+    def _make_invalid_event_instances() -> list[tuple[Event, ProtocolErrorCode]]:
+        ev_valid = Event.model_validate(deepcopy(ev_raw_b))
+        # 1. Codex exact counterexample: model_copy with seq=0
+        bad_seq = ev_valid.model_copy(update={"seq": 0})
+        # 2. model_copy injecting an unknown top-level field
+        bad_extra = ev_valid.model_copy(update={"rogue_top_field": "sneaky"})
+        # 3. model_copy injecting a naive datetime
+        bad_naive = ev_valid.model_copy(update={"created_at": dt.datetime(2026, 12, 16, 10, 0, 0)})
+        # 4. Post-construction in-place mutation of inline payload breaking payload_hash
+        mutated_hash = Event.model_validate(deepcopy(ev_raw_b))
+        assert mutated_hash.payload is not None
+        mutated_hash.payload["tampered"] = True
+        # 5. Post-construction in-place mutation of inline payload injecting NaN
+        mutated_nan = Event.model_validate(deepcopy(ev_raw_b))
+        assert mutated_nan.payload is not None
+        mutated_nan.payload["nan_val"] = float("nan")
+        # 6. model_construct missing required fields
+        constructed_partial = Event.model_construct(schema_version="1.0.0", event_id="evt_partial_construct")
+        return [
+            (bad_seq, ProtocolErrorCode.INVALID_VALUE),
+            (bad_extra, ProtocolErrorCode.UNKNOWN_FIELD),
+            (bad_naive, ProtocolErrorCode.INVALID_TIMESTAMP_NAIVE),
+            (mutated_hash, ProtocolErrorCode.PAYLOAD_HASH_MISMATCH),
+            (mutated_nan, ProtocolErrorCode.NON_FINITE_NUMBER),
+            (constructed_partial, ProtocolErrorCode.MISSING_REQUIRED_FIELD),
+        ]
+
+    # Case A: Non-existent store file — invalid model instances must NOT create the file.
+    empty_path = tmp_path / "no_file_events.jsonl"
+    empty_store = ValidatedJsonlStore(empty_path, Event)
+    for bad_instance, expected_code in _make_invalid_event_instances():
+        with pytest.raises(ProtocolError) as exc_info:
+            empty_store.append(bad_instance)
+        assert exc_info.value.code == expected_code
+        assert not empty_path.exists()
+
+    # Case B: Existing store file — invalid model instances must leave bytes untouched and existing records readable.
+    existing_path = tmp_path / "existing_events.jsonl"
+    existing_store = ValidatedJsonlStore(existing_path, Event)
+    first = existing_store.append(Event.model_validate(deepcopy(ev_raw_a)))
+    before_bytes = existing_path.read_bytes()
+
+    for bad_instance, expected_code in _make_invalid_event_instances():
+        with pytest.raises(ProtocolError) as exc_info:
+            existing_store.append(bad_instance)
+        assert exc_info.value.code == expected_code
+        assert existing_path.read_bytes() == before_bytes
+        readable = existing_store.read_all()
+        assert readable == [first]
+
+    # Case C: Nested sub-model bypass via model_copy on Evidence.scope (both no-file and existing-file).
+    ev_doc = Evidence.model_validate(deepcopy(evidence_raw))
+    bad_nested_domain = ev_doc.model_copy(update={"scope": ev_doc.scope.model_copy(update={"domain": "bogus"})})
+    bad_nested_extra = ev_doc.model_copy(update={"scope": ev_doc.scope.model_copy(update={"extra_nested": 1})})
+
+    ev_empty_path = tmp_path / "no_file_evidence.jsonl"
+    ev_empty_store = ValidatedJsonlStore(ev_empty_path, Evidence)
+    for bad_ev, expected_code in (
+        (bad_nested_domain, ProtocolErrorCode.INVALID_VALUE),
+        (bad_nested_extra, ProtocolErrorCode.UNKNOWN_FIELD),
+    ):
+        with pytest.raises(ProtocolError) as exc_info:
+            ev_empty_store.append(bad_ev)
+        assert exc_info.value.code == expected_code
+        assert not ev_empty_path.exists()
+
+    ev_existing_path = tmp_path / "existing_evidence.jsonl"
+    ev_existing_store = ValidatedJsonlStore(ev_existing_path, Evidence)
+    saved_doc = ev_existing_store.append(ev_doc)
+    ev_before = ev_existing_path.read_bytes()
+    for bad_ev, expected_code in (
+        (bad_nested_domain, ProtocolErrorCode.INVALID_VALUE),
+        (bad_nested_extra, ProtocolErrorCode.UNKNOWN_FIELD),
+    ):
+        with pytest.raises(ProtocolError) as exc_info:
+            ev_existing_store.append(bad_ev)
+        assert exc_info.value.code == expected_code
+        assert ev_existing_path.read_bytes() == ev_before
+        assert ev_existing_store.read_all() == [saved_doc]
+

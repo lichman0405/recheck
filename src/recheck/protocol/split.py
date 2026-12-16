@@ -143,6 +143,31 @@ class SplitAssignmentResult(StrictProtocolModel):
     scenario_splits: dict[str, SplitName]
 
 
+def validate_raw_key_bytes(raw: object) -> bytes:
+    """Validate split key bytes verbatim without stripping leading or trailing bytes.
+
+    Frozen key encoding contract (`recheck-split-v1`):
+    - Keys are raw binary bytes (`bytes` or `bytearray`), preserved byte-for-byte
+      identically across file and callback providers (no `.strip()`).
+    - Non-bytes, empty (`b""`), and ASCII-whitespace-only inputs (e.g. `b"   \\n"`)
+      are uniformly rejected with `MISSING_FORMAL_SPLIT_KEY`.
+    - Non-blank keys with leading or trailing whitespace bytes (e.g. `b" " + b"x"*31`)
+      are valid raw binary keys and are never altered.
+    """
+    if not isinstance(raw, (bytes, bytearray)):
+        raise ProtocolError(
+            ProtocolErrorCode.MISSING_FORMAL_SPLIT_KEY,
+            "Formal grader split key must be raw bytes",
+        )
+    key = bytes(raw)
+    if len(key) == 0 or len(key.strip()) == 0:
+        raise ProtocolError(
+            ProtocolErrorCode.MISSING_FORMAL_SPLIT_KEY,
+            "Formal grader split key must be non-empty binary bytes (empty or whitespace-only rejected)",
+        )
+    return key
+
+
 class SplitKeyProvider(Protocol):
     """Grader-side interface supplying the HMAC-SHA256 split key without exposing it in manifests or CLI."""
 
@@ -208,13 +233,7 @@ class FormalKeyFileProvider:
                 "Formal grader split key file does not exist",
                 details={"env_var": self._env_var},
             )
-        raw = path.read_bytes().strip()
-        if not raw:
-            raise ProtocolError(
-                ProtocolErrorCode.MISSING_FORMAL_SPLIT_KEY,
-                "Formal grader split key file is empty",
-            )
-        return raw
+        return validate_raw_key_bytes(path.read_bytes())
 
     def __repr__(self) -> str:
         return f"FormalKeyFileProvider(mode='formal_grader', env_var={self._env_var!r})"
@@ -236,13 +255,7 @@ class FormalCallbackKeyProvider:
         return "formal_grader"
 
     def load_key_bytes(self) -> bytes:
-        key = self._loader()
-        if not isinstance(key, (bytes, bytearray)) or not bytes(key).strip():
-            raise ProtocolError(
-                ProtocolErrorCode.MISSING_FORMAL_SPLIT_KEY,
-                "Formal grader split key callback returned no key material",
-            )
-        return bytes(key)
+        return validate_raw_key_bytes(self._loader())
 
     def __repr__(self) -> str:
         return "FormalCallbackKeyProvider(mode='formal_grader')"
@@ -451,12 +464,7 @@ def assign_splits(
             details={"provided_mode": key_provider.mode},
         )
 
-    key_bytes = key_provider.load_key_bytes()
-    if not key_bytes:
-        raise ProtocolError(
-            ProtocolErrorCode.MISSING_FORMAL_SPLIT_KEY,
-            "Loaded split key is empty",
-        )
+    key_bytes = validate_raw_key_bytes(key_provider.load_key_bytes())
     if require_formal and key_bytes == PUBLIC_TEST_SPLIT_KEY:
         raise ProtocolError(
             ProtocolErrorCode.FALLBACK_KEY_FORBIDDEN,

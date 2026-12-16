@@ -365,3 +365,70 @@ def test_formal_grader_key_works_and_never_leaks(tmp_path: Path) -> None:
     help_text = build_parser().format_help()
     assert "split-key" not in help_text.lower()
     assert "private-key" not in help_text.lower()
+
+
+def test_formal_file_and_callback_key_providers_are_byte_identical(tmp_path: Path) -> None:
+    """Regression for Codex P0.2 review #2: file and callback formal providers must match verbatim."""
+    scenarios = _reference_scenarios()
+    valid_keys = [
+        ("leading_space_32b", b" " + b"x" * 31),
+        ("trailing_newline_32b", b"x" * 31 + b"\n"),
+        ("leading_and_trailing_ws", b"\t " + b"k" * 28 + b"\r\n"),
+        ("ordinary_ascii_key", b"codex-ordinary-formal-key-2026-v1"),
+        ("arbitrary_binary_key", bytes(range(32))),
+    ]
+
+    for label, raw_key in valid_keys:
+        key_file = tmp_path / f"{label}.key"
+        key_file.write_bytes(raw_key)
+
+        file_provider = FormalKeyFileProvider(key_file=key_file)
+        cb_provider = FormalCallbackKeyProvider(key_file.read_bytes)
+
+        loaded_file = file_provider.load_key_bytes()
+        loaded_cb = cb_provider.load_key_bytes()
+        assert loaded_file == raw_key
+        assert loaded_cb == raw_key
+        assert len(loaded_file) == len(loaded_cb) == len(raw_key)
+
+        # Zero drift across 100 fixed groups (exact Codex counterexample metric).
+        diffs = sum(
+            compute_group_split("grp_" + format(i, "064x"), loaded_file)
+            != compute_group_split("grp_" + format(i, "064x"), loaded_cb)
+            for i in range(100)
+        )
+        assert diffs == 0, f"Drift detected for {label}: {diffs}/100"
+
+        # Identical end-to-end assign_splits output.
+        res_file = assign_splits(scenarios, key_provider=file_provider, require_formal=True)
+        res_cb = assign_splits(scenarios, key_provider=cb_provider, require_formal=True)
+        assert res_file == res_cb
+
+    # Invalid / blank inputs must be rejected uniformly by BOTH providers.
+    for label, bad_bytes in (("empty", b""), ("spaces_only", b"   "), ("newlines_tabs", b" \t\r\n ")):
+        bad_file = tmp_path / f"bad_{label}.key"
+        bad_file.write_bytes(bad_bytes)
+        with pytest.raises(ProtocolError) as err_file:
+            FormalKeyFileProvider(key_file=bad_file).load_key_bytes()
+        assert err_file.value.code == ProtocolErrorCode.MISSING_FORMAL_SPLIT_KEY
+
+        with pytest.raises(ProtocolError) as err_cb:
+            FormalCallbackKeyProvider(bad_file.read_bytes).load_key_bytes()
+        assert err_cb.value.code == ProtocolErrorCode.MISSING_FORMAL_SPLIT_KEY
+
+    # Non-bytes callback return rejected uniformly.
+    with pytest.raises(ProtocolError) as err_str:
+        FormalCallbackKeyProvider(lambda: "not-bytes").load_key_bytes()  # type: ignore[arg-type,return-value]
+    assert err_str.value.code == ProtocolErrorCode.MISSING_FORMAL_SPLIT_KEY
+
+    # Public test key rejected uniformly in formal mode for BOTH file and callback providers.
+    pub_file = tmp_path / "public_test.key"
+    pub_file.write_bytes(PUBLIC_TEST_SPLIT_KEY)
+    with pytest.raises(ProtocolError) as err_pub_file:
+        assign_splits(scenarios, key_provider=FormalKeyFileProvider(key_file=pub_file), require_formal=True)
+    assert err_pub_file.value.code == ProtocolErrorCode.FALLBACK_KEY_FORBIDDEN
+
+    with pytest.raises(ProtocolError) as err_pub_cb:
+        assign_splits(scenarios, key_provider=FormalCallbackKeyProvider(pub_file.read_bytes), require_formal=True)
+    assert err_pub_cb.value.code == ProtocolErrorCode.FALLBACK_KEY_FORBIDDEN
+

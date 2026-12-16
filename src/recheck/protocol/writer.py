@@ -8,6 +8,8 @@ from pathlib import Path
 import tempfile
 from typing import Any, Generic, TypeVar
 
+from pydantic import BaseModel
+
 from recheck.protocol.compat import (
     DEFAULT_COMPAT_REGISTRY,
     ProtocolCompatibilityRegistry,
@@ -18,13 +20,40 @@ from recheck.protocol.models import Event, VersionedCoreModel
 TModel = TypeVar("TModel", bound=VersionedCoreModel)
 
 
+def _extract_model_payload(obj: Any) -> Any:
+    """Extract raw field state from a Pydantic model recursively, including bypassed attributes.
+
+    Pydantic's `model_copy(update={...})` and `model_construct(...)` can bypass
+    validators and place unvalidated or unknown attributes into `__dict__` or
+    `__pydantic_extra__`, while `model_dump()` silently omits unknown keys on
+    `extra="forbid"` models. Extracting from `__dict__` + `__pydantic_extra__`
+    ensures every mutated, unvalidated, or extra field (including nested sub-models
+    and mutated inline dicts) is subjected to full strict validation before write.
+    """
+    if isinstance(obj, BaseModel):
+        data: dict[str, Any] = {}
+        for key, val in obj.__dict__.items():
+            data[key] = _extract_model_payload(val)
+        extra = getattr(obj, "__pydantic_extra__", None)
+        if isinstance(extra, dict):
+            for key, val in extra.items():
+                data[key] = _extract_model_payload(val)
+        return data
+    if isinstance(obj, dict):
+        return {k: _extract_model_payload(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_extract_model_payload(item) for item in obj]
+    return obj
+
+
 class ValidatedJsonlStore(Generic[TModel]):
     """Strict append-only JSONL record store backed by atomic file replacement.
 
-    Any validation error (missing required field, unknown field, unknown major
-    version, unregistered minor version, naive timestamp, payload hash mismatch,
-    or duplicate Event.event_id) raises `ProtocolError` BEFORE touching the
-    target file, guaranteeing zero partial or illegal writes.
+    Every write — whether supplied as a raw `dict` or a model instance (which may
+    have been mutated via `model_copy`, `model_construct`, or in-place mutation of
+    nested dicts such as `Event.payload`) — undergoes full strict validation on
+    both its extracted state and its exact serialized JSON representation BEFORE
+    the target file is created or modified.
     """
 
     def __init__(
@@ -60,15 +89,24 @@ class ValidatedJsonlStore(Generic[TModel]):
 
     def append(self, raw_payload: dict[str, Any] | TModel) -> TModel:
         if isinstance(raw_payload, self.model_cls):
-            validated = raw_payload
+            candidate = _extract_model_payload(raw_payload)
         elif isinstance(raw_payload, dict):
-            validated = self.registry.parse(self.model_cls, raw_payload)
+            candidate = raw_payload
         else:
             raise ProtocolError(
                 ProtocolErrorCode.INVALID_VALUE,
                 f"Expected dict or {self.model_cls.__name__}, got {type(raw_payload).__name__}",
             )
 
+        # 1. Full strict validation of the candidate payload (including nested sub-models & inline hashes).
+        validated = self.registry.parse(self.model_cls, candidate)
+
+        # 2. Serialize to exact canonical JSON line and re-validate the exact wire payload before disk write.
+        canonical_text = validated.to_canonical_json()
+        wire_obj = json.loads(canonical_text)
+        validated = self.registry.parse(self.model_cls, wire_obj)
+
+        # 3. Validate against existing store records (e.g., duplicate event_id rejection).
         existing_records = self.read_all()
         if isinstance(validated, Event):
             seen_ids = {rec.event_id for rec in existing_records if isinstance(rec, Event)}
@@ -82,7 +120,7 @@ class ValidatedJsonlStore(Generic[TModel]):
         existing_bytes = self.path.read_bytes() if self.path.exists() else b""
         if existing_bytes and not existing_bytes.endswith(b"\n"):
             existing_bytes += b"\n"
-        new_line = (validated.to_canonical_json() + "\n").encode("utf-8")
+        new_line = (canonical_text + "\n").encode("utf-8")
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=".recheck_tmp_", dir=str(self.path.parent))

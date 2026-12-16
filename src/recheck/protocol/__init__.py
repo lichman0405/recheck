@@ -75,6 +75,7 @@ from recheck.protocol.split import (
     compute_group_split,
     encode_split_message,
     scan_for_secret_leakage,
+    validate_raw_key_bytes,
 )
 from recheck.protocol.writer import ValidatedJsonlStore
 
@@ -146,5 +147,6 @@ __all__ = [
     "validate_against_schema",
     "validate_git_sha40",
     "validate_path_str",
+    "validate_raw_key_bytes",
     "validate_sha256_prefixed",
 ]

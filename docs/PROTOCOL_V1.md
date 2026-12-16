@@ -26,7 +26,7 @@ JSON Schemas (Draft 2020-12) are frozen under `src/recheck/protocol/schemas/*.sc
 - **Current version**: `1.0.0` (strictly validated directly).
 - **Unknown major version** (e.g. `2.0.0`, `0.1.0`): ALWAYS rejected with `RECHECK_E_UNKNOWN_MAJOR_VERSION`.
 - **Same major, different minor/patch** (e.g. `1.1.0`): ONLY accepted via an explicitly registered compatibility reader / migrator in `ProtocolCompatibilityRegistry`, whose output is normalized to `1.0.0` and then strictly validated with `extra="forbid"`. Unregistered minor versions are rejected with `RECHECK_E_UNSUPPORTED_MINOR_VERSION`.
-- **Write protection**: `ValidatedJsonlStore` validates records and checks duplicate `Event.event_id` (`RECHECK_E_DUPLICATE_EVENT`) BEFORE writing via atomic temporary file + `fsync` + `os.replace`. Rejected inputs leave storage untouched.
+- **Write protection**: `ValidatedJsonlStore` strictly validates every record (whether passed as a `dict` or a Pydantic model instance, catching `model_copy`/`model_construct` bypasses, nested sub-model mutations, and in-place `Event.payload` mutations) and re-validates the exact canonical wire JSON + duplicate `Event.event_id` (`RECHECK_E_DUPLICATE_EVENT`) BEFORE writing via atomic temporary file + `fsync` + `os.replace`. Rejected inputs leave storage untouched.
 - **External reports (`ExternalReportEnvelope`)**: External tool reports (e.g. SURE `JsonReport v3`) reject missing required fields and unknown major `schema_version`, preserve unknown fields losslessly in `unknown_fields`, and expose only `verdict_eligible_fields()` (never `unknown_fields`) to verdict logic.
 
 ## 4. Frozen Error Codes
@@ -48,6 +48,7 @@ All protocol errors carry a deterministic `ProtocolErrorCode` (`RECHECK_E_*`), i
     - `train_bps * SCALE <= scaled < (train_bps + dev_bps) * SCALE` -> `dev`
     - `(train_bps + dev_bps) * SCALE <= scaled < 10000 * SCALE` -> `blind`
 - **Private key contract**:
+  - **Frozen binary encoding**: Both `FormalKeyFileProvider` and `FormalCallbackKeyProvider` read raw key bytes verbatim without `.strip()`. Leading/trailing whitespace bytes in non-blank keys (e.g. `b" " + b"x"*31`, `b"\nkey\t"`) are preserved identically by both providers (zero drift). Non-bytes, empty (`b""`), and ASCII-whitespace-only inputs (e.g. `b"   \n"`) are uniformly rejected with `RECHECK_E_MISSING_FORMAL_SPLIT_KEY`.
   - P0 verification uses `PublicTestKeyProvider` (`PUBLIC_TEST_SPLIT_KEY`) ONLY when `require_formal=False`.
   - Formal blind splits (`require_formal=True`, default) require a grader-side `FormalKeyFileProvider` or `FormalCallbackKeyProvider`. Missing formal keys fail with `RECHECK_E_MISSING_FORMAL_SPLIT_KEY`; passing or falling back to the public test key fails with `RECHECK_E_FALLBACK_KEY_FORBIDDEN`.
   - Split keys are never accepted via CLI arguments and must never appear in manifests, logs, evidence bundles, or solver environments.
