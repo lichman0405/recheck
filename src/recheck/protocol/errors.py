@@ -66,6 +66,13 @@ class ProtocolErrorCode(StrEnum):
     # P3.2 real harness live integration error codes (additive; all earlier codes remain frozen).
     LEASE_STALE_EPOCH = "RECHECK_E_LEASE_STALE_EPOCH"
     OBSERVATION_SCOPE_FORBIDDEN = "RECHECK_E_OBSERVATION_SCOPE_FORBIDDEN"
+    # P4.1 dagmem real projection & memory ablation error codes (additive).
+    PROJECTION_LAG = "RECHECK_E_PROJECTION_LAG"
+    DAGMEM_UNAVAILABLE = "RECHECK_E_DAGMEM_UNAVAILABLE"
+    DAGMEM_CLI_ERROR = "RECHECK_E_DAGMEM_CLI_ERROR"
+    MEMORY_EVENT_INVALID = "RECHECK_E_MEMORY_EVENT_INVALID"
+    MEMORY_UNKNOWN_RECORD = "RECHECK_E_MEMORY_UNKNOWN_RECORD"
+    PROJECTION_STATE_CORRUPT = "RECHECK_E_PROJECTION_STATE_CORRUPT"
 
 
 class ProtocolError(Exception):

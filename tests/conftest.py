@@ -1,0 +1,25 @@
+"""Pytest configuration: register the P4.1 ``dagmem`` marker without editing pyproject."""
+
+from __future__ import annotations
+
+import pytest
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "dagmem: integration tests that require the real Rust dagmem binary via RECHECK_DAGMEM_BIN "
+        "(missing binary fails, never skips)",
+    )
+
+
+def require_dagmem_binary() -> "object":
+    """Resolve the real dagmem binary or fail the test (never skip)."""
+    from recheck.memory.dagmem_client import resolve_dagmem_bin
+    from recheck.protocol.errors import ProtocolError
+
+    try:
+        return resolve_dagmem_bin(requirement="marked @pytest.mark.dagmem tests")
+    except ProtocolError as exc:
+        failure_message = str(exc)
+    pytest.fail(failure_message, pytrace=False)

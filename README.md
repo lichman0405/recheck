@@ -188,3 +188,26 @@ uv run --offline pytest -m "not verifiers" -ra
 # Live (requires authenticated real CLIs + model endpoint):
 # .venv/bin/python tests/p32_live_runner.py --out-dir evidence/P3.2/01 --work-dir /tmp/p32-work
 ```
+
+## Real dagmem Projection & Memory Ablation (P4.1)
+
+`recheck.memory` provides the unified memory interface with three controlled
+arms (`no-memory`, `flat-log`, `dagmem`). The projector drives the real locked
+Rust `dagmem` binary (`RECHECK_DAGMEM_BIN`, commit
+`a2cf0aa5f1e177bf14074e2d7c5a74477ec915a4`) from the P1.1 transactional
+outbox, maintains an independent `active`/`archived` visibility table,
+branch-isolated stores, event<->record mappings, a watermark lag guard
+(`RECHECK_E_PROJECTION_LAG`) and crash-replay reconciliation via `dagmem log`.
+See `docs/MEMORY_V1.md` for the normative contract.
+
+```bash
+# Core offline tests (no Rust binary / no Verifiers required)
+uv run --offline pytest -m "not verifiers and not dagmem" -ra
+# Real binary contract, edge cases, rebuild and ablation tests
+uv run --offline pytest -m dagmem -ra
+# Evidence runner (real RECHECK_DAGMEM_BIN required)
+uv run --offline python tests/p41_evidence_runner.py \
+  --out-dir /tmp/p41-evidence --work-dir /tmp/p41-work
+```
+
+`@pytest.mark.dagmem` tests fail instead of skipping when the binary is absent.
