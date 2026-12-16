@@ -70,15 +70,20 @@ class ValidatedJsonlStore(Generic[TModel]):
     def read_all(self) -> list[TModel]:
         if not self.path.exists():
             return []
-        text = self.path.read_text(encoding="utf-8")
+        raw_bytes = self.path.read_bytes()
         records: list[TModel] = []
-        for idx, line in enumerate(text.splitlines(), start=1):
-            stripped = line.strip()
-            if not stripped:
+        # Split strictly on physical LF (compatible with CRLF) rather than str.splitlines(),
+        # so valid JSON strings containing Unicode line separators (U+0085, U+2028, U+2029)
+        # are never broken across records.
+        for idx, raw_line in enumerate(raw_bytes.split(b"\n"), start=1):
+            if raw_line.endswith(b"\r"):
+                raw_line = raw_line[:-1]
+            if not raw_line or not raw_line.strip(b" \t"):
                 continue
             try:
-                raw = json.loads(stripped)
-            except json.JSONDecodeError as exc:
+                line_text = raw_line.decode("utf-8")
+                raw = json.loads(line_text)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ProtocolError(
                     ProtocolErrorCode.INVALID_VALUE,
                     f"Malformed JSON at line {idx} of {self.path}: {exc}",

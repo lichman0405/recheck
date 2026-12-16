@@ -507,3 +507,75 @@ def test_writer_rejects_bypassed_or_mutated_model_instances_without_writing(tmp_
         assert ev_existing_path.read_bytes() == ev_before
         assert ev_existing_store.read_all() == [saved_doc]
 
+
+def test_jsonl_roundtrip_preserves_unicode_line_separators_and_rejects_corrupt_lines(tmp_path: Path) -> None:
+    """Regression for Codex P0.2 review #2: U+0085, U+2028, U+2029 must not break JSONL records."""
+    golden = _load_golden()
+    base_raw = golden["materials_abc_samples"]["A"]["Event"][0]
+
+    for idx, ch in enumerate(("\u0085", "\u2028", "\u2029", "\n", "中")):
+        store_path = tmp_path / f"unicode_case_{idx}.jsonl"
+        store = ValidatedJsonlStore(store_path, Event)
+
+        # Record 1: baseline golden event
+        rec1 = store.append(deepcopy(base_raw))
+
+        # Record 2: payload_ref AND actor AND inline payload containing the Unicode separator/char
+        ev2 = deepcopy(base_raw)
+        ev2["event_id"] = f"evt_u_{idx}_2"
+        ev2["seq"] = 2
+        ev2["expected_version"] = 1
+        ev2["actor"] = f"agent:评审{ch}测试"
+        ev2["payload_ref"] = f"实验/{ch}甲.json"
+        ev2["payload"] = {"note": f"包含{ch}合法字符", "claim_id": "claim_A"}
+        expected_hash = canonical_hash(ev2["payload"])
+        ev2["payload_hash"] = expected_hash
+        rec2 = store.append(ev2)
+
+        # Re-open store from disk and verify exact round-trip of all values & canonical hash.
+        reopened = ValidatedJsonlStore(store_path, Event)
+        loaded_two = reopened.read_all()
+        assert len(loaded_two) == 2
+        assert loaded_two[0] == rec1
+        assert loaded_two[1] == rec2
+        assert loaded_two[1].payload_ref == f"实验/{ch}甲.json"
+        assert loaded_two[1].actor == f"agent:评审{ch}测试"
+        assert loaded_two[1].payload == {"note": f"包含{ch}合法字符", "claim_id": "claim_A"}
+        assert loaded_two[1].payload_hash == expected_hash
+
+        # Append a 3rd record through the reopened store and verify all 3 round-trip.
+        ev3 = deepcopy(base_raw)
+        ev3["event_id"] = f"evt_u_{idx}_3"
+        ev3["seq"] = 3
+        ev3["expected_version"] = 2
+        rec3 = reopened.append(ev3)
+        loaded_three = ValidatedJsonlStore(store_path, Event).read_all()
+        assert loaded_three == [rec1, rec2, rec3]
+
+    # CRLF physical line endings compatibility
+    crlf_path = tmp_path / "crlf_events.jsonl"
+    rec_a = Event.model_validate(deepcopy(base_raw))
+    ev_u2028 = deepcopy(base_raw)
+    ev_u2028["event_id"] = "evt_crlf_u2028"
+    ev_u2028["payload_ref"] = "实验/\u2028甲.json"
+    rec_b = Event.model_validate(ev_u2028)
+    crlf_path.write_bytes(
+        (rec_a.to_canonical_json() + "\r\n" + rec_b.to_canonical_json() + "\r\n").encode("utf-8")
+    )
+    assert ValidatedJsonlStore(crlf_path, Event).read_all() == [rec_a, rec_b]
+
+    # Truly corrupted JSON line MUST still be rejected with RECHECK_E_INVALID_VALUE.
+    corrupt_json_path = tmp_path / "corrupt_json.jsonl"
+    corrupt_json_path.write_bytes((rec_a.to_canonical_json() + "\n{\"broken\": \n").encode("utf-8"))
+    with pytest.raises(ProtocolError) as exc_json:
+        ValidatedJsonlStore(corrupt_json_path, Event).read_all()
+    assert exc_json.value.code == ProtocolErrorCode.INVALID_VALUE
+
+    # Invalid UTF-8 bytes MUST still be rejected with RECHECK_E_INVALID_VALUE.
+    corrupt_utf8_path = tmp_path / "corrupt_utf8.jsonl"
+    corrupt_utf8_path.write_bytes((rec_a.to_canonical_json() + "\n").encode("utf-8") + b"\xff\xfe\n")
+    with pytest.raises(ProtocolError) as exc_utf8:
+        ValidatedJsonlStore(corrupt_utf8_path, Event).read_all()
+    assert exc_utf8.value.code == ProtocolErrorCode.INVALID_VALUE
+
+
