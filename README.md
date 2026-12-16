@@ -147,3 +147,38 @@ See `docs/TAKEOVER_CONTROL_V1.md` for the normative contract.
 uv run --offline pytest -m "not verifiers" -ra
 uv run --offline recheck control --help
 ```
+
+## Real Harness Integration (P3.2)
+
+`recheck.harness` provides real Claude Code / Codex / Pi integration:
+
+- `RealHarnessRegistry` probes real CLI versions, authentication availability,
+  redacted endpoint identifiers (`https://[REDACTED_HOST]/...`), MCP, container,
+  real-time steering, process-snapshot and observation-scope capabilities, and
+  fails closed with `RECHECK_E_HARNESS_UNAVAILABLE` /
+  `RECHECK_E_HARNESS_UNAUTHENTICATED`;
+- `RealHarnessAdapter` runs real `claude -p`, `codex exec`, `pi -p` CLIs with
+  nested Claude env scrubbed, `stdin=DEVNULL`, isolated workspaces, timeout and
+  control-driven process-group termination, parsing structured output into
+  strictly redacted traces;
+- `ControlEnforcedGateway` is a loopback HTTP + standalone client + stdio MCP
+  adapter that enforces `(scope, epoch, session_id, actor, lease_token)` on the
+  P1.1 ledger, atomically deducts budget, writes `operation_id`, `Receipt` and
+  `Evidence` observation records, and rejects stale epochs with
+  `RECHECK_E_LEASE_STALE_EPOCH` and zero ledger change;
+- `ExternalSession` forces external free sessions to
+  `observation_scope="partial"` and rejects any `full` claim with
+  `RECHECK_E_OBSERVATION_SCOPE_FORBIDDEN`;
+- `tests/p32_live_runner.py` drives all 9 directed real-harness handoffs,
+  inject/pause/review control actions, partial observation and the desensitized
+  replayable example; offline unit/contract tests use local executable shims
+  and loopback gateways with zero skips.
+
+See `docs/HARNESS_LIVE_V1.md` for the full contract.
+
+```bash
+uv run --offline python -m recheck.harness.capabilities --json
+uv run --offline pytest -m "not verifiers" -ra
+# Live (requires authenticated real CLIs + model endpoint):
+# .venv/bin/python tests/p32_live_runner.py --out-dir evidence/P3.2/01 --work-dir /tmp/p32-work
+```
