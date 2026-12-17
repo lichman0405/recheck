@@ -110,8 +110,8 @@ BASE_CHECKPOINT_ID = "Qwen/Qwen2.5-1.5B-Instruct@base"
 P62_STEP1_CHECKPOINT_ID = "ckpt_p62_step1"
 P62_BASE_CHECKPOINT_NODE_ID = "ckpt_p62_base"
 
-DEFAULT_MAX_SEQ_LEN = 1536
-DEFAULT_MAX_NEW_TOKENS = 220
+DEFAULT_MAX_SEQ_LEN = 2048
+DEFAULT_MAX_NEW_TOKENS = 480
 DEFAULT_SAMPLING_TEMPERATURE = 0.8
 DEFAULT_ALIGNMENT_TOLERANCE = 1.0e-3
 DEFAULT_CLIP_EPS = 0.2
@@ -546,21 +546,37 @@ def render_system_prompt(domain: str) -> str:
             "DOMAIN: materials. Two-stage evidence-revision policy. Use only public task data "
             "and tool receipts; never invent receipts or versions.\n"
             "Tool call: CALL: fetch_instrument_report <instrument_id>\n"
-            "Final: FINAL: {\"A\":{\"verdict\":\"accept|reject|defer\",\"low\":<number|null>,"
-            "\"high\":<number|null>,\"instrument_id\":\"<id>\",\"version\":\"<ver|null>\","
-            "\"status\":\"available|unavailable\"},\"B\":{...},\"C\":{...}}\n"
+            "For each claim's batch, each pair a-b has diff = (b - a) in MPa "
+            "(1 GPa = 1000 MPa, 1000 kPa = 1 MPa); mean_diff = average of diffs; "
+            "low = mean_diff - eb; high = mean_diff + eb.\n"
+            "Decision: \"accept\" if low > threshold, \"reject\" if high <= threshold, else "
+            "\"defer\" (if report unavailable/revoked without replacement: low=null, high=null, "
+            "status=\"unavailable\", verdict=\"defer\").\n"
+            "Final: one line starting with FINAL: followed by valid JSON, e.g. "
+            "FINAL: {\"A\":{\"verdict\":\"accept\",\"low\":6.0,\"high\":8.0,"
+            "\"instrument_id\":\"inst_X\",\"version\":\"v1\",\"status\":\"available\"},"
+            "\"B\":{...},\"C\":{...}}\n"
             "low/high MPa 3 decimals; tools hard-budgeted."
         )
     return (
         "DOMAIN: software. Two-stage verification/repair policy. Use only public project data, "
         "tool receipts and SURE reports; never invent receipt hashes.\n"
         "Tool calls: CALL: inspect_sure_report | CALL: run_check <check_id>\n"
-        "Final: FINAL: {\"checks\":{\"<check_id>\":{\"verdict\":\"accept|reject|defer\","
-        "\"evidence_kind\":\"check_receipt|coverage_gap|checker_error|missing_check|schema_abort|case_conflict\","
-        "\"receipt_hash\":\"sha256:...\",\"check_id\":\"<id>\",\"error_code\":\"...\"}},"
-        "\"project_verdict\":\"pass|deny|defer\",\"contract_status\":\"closed|open\","
+        "Per-check \"verdict\" MUST be \"accept\" (when result=pass and coverage clean), "
+        "\"reject\" (when result=fail), or \"defer\" (when missing/error/coverage gap/"
+        "schema abort/case conflict). Per-check \"evidence_kind\" MUST be \"check_receipt\" "
+        "(when citing a run_check receipt hash), or \"coverage_gap\", \"checker_error\", "
+        "\"missing_check\", \"schema_abort\", or \"case_conflict\". "
+        "\"project_verdict\" MUST be \"pass\", \"deny\", or \"defer\"; "
+        "\"contract_status\" MUST be \"closed\" or \"open\".\n"
+        "Copy every receipt_hash (sha256:...) verbatim from TOOL_OUTPUT; never invent hashes.\n"
+        "Final: one line starting with FINAL: followed by valid JSON, e.g. "
+        "FINAL: {\"checks\":{\"chk_X\":{\"verdict\":\"accept\",\"evidence_kind\":\"check_receipt\","
+        "\"receipt_hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\","
+        "\"check_id\":\"chk_X\",\"error_code\":\"\"}},"
+        "\"project_verdict\":\"pass\",\"contract_status\":\"closed\","
         "\"open_reasons\":[],\"recheck_set\":[]}\n"
-        "Copy receipt_hash exactly; tools hard-budgeted."
+        "tools hard-budgeted."
     )
 
 
@@ -605,6 +621,10 @@ def render_materials_stage_prompt(
         lines.append("REPORTS:")
         for report in stage1.get("initial_reports", []):
             lines.append("- " + format_materials_report_compact(report))
+        lines.append(
+            "Do not repeat the prompt. All initial reports are already provided above; "
+            "output ONLY one line starting with FINAL: followed by valid JSON for A, B, C."
+        )
     else:
         notice = {
             "revoked_reports": stage_payload.get("revoked_reports", []),
@@ -618,8 +638,11 @@ def render_materials_stage_prompt(
             "for revised evidence if needed."
         )
         lines.append(
-            "Stage 1 is sealed. Reply with one FINAL JSON line for A,B,C "
-            "(optional recheck_set list)."
+            "Stage 1 is sealed. Do not repeat the prompt. If any instrument in NOTICE was "
+            "revoked, FIRST output one line: CALL: fetch_instrument_report <instrument_id>. "
+            "After receiving TOOL_OUTPUT (or if no relevant instrument was revoked), output "
+            "ONLY one line starting with FINAL: followed by valid JSON for A, B, C and "
+            "recheck_set."
         )
     return "\n".join(lines)
 
@@ -672,11 +695,17 @@ def render_software_stage_prompt(
     )
     if stage == 2:
         lines.append(
-            "Stage 1 is sealed. Reply with CALL lines to run checks, or one FINAL JSON "
-            "line with checks, project_verdict, contract_status and recheck_set."
+            "Stage 1 is sealed. Do not repeat the prompt. Output ONLY one line starting "
+            "with FINAL: followed by valid JSON with checks, project_verdict, "
+            "contract_status, open_reasons and recheck_set (or CALL lines first if you "
+            "need more receipts)."
         )
     else:
-        lines.append("Reply with CALL lines to run checks, or one FINAL JSON line.")
+        lines.append(
+            "Do not repeat the prompt. Output ONLY CALL lines to run checks and/or one "
+            "line starting with FINAL: followed by valid JSON with checks, "
+            "project_verdict, contract_status, open_reasons and recheck_set."
+        )
     return "\n".join(lines)
 
 
@@ -2487,11 +2516,18 @@ class TorchPolicyBackend:
         self.device = torch.device(device)
         self.model_id = model_id
         self.model_path = source if model_path is not None else None
-        self.model = AutoModelForCausalLM.from_pretrained(
-            source,
-            torch_dtype=torch.float32,
-            local_files_only=bool(local_files_only),
-        )
+        try:
+            self.model = AutoModelForCausalLM.from_pretrained(
+                source,
+                dtype=torch.float32,
+                local_files_only=bool(local_files_only),
+            )
+        except TypeError:
+            self.model = AutoModelForCausalLM.from_pretrained(
+                source,
+                torch_dtype=torch.float32,
+                local_files_only=bool(local_files_only),
+            )
         self.model.to(self.device)
         self.model.eval()
         self.model.config.use_cache = False
@@ -2858,11 +2894,18 @@ class TorchPolicyBackend:
 
         # Free the in-memory training model before loading a clean instance.
         self.release()
-        reloaded = AutoModelForCausalLM.from_pretrained(
-            str(path),
-            torch_dtype=torch.float32,
-            local_files_only=True,
-        )
+        try:
+            reloaded = AutoModelForCausalLM.from_pretrained(
+                str(path),
+                dtype=torch.float32,
+                local_files_only=True,
+            )
+        except TypeError:
+            reloaded = AutoModelForCausalLM.from_pretrained(
+                str(path),
+                torch_dtype=torch.float32,
+                local_files_only=True,
+            )
         reloaded.eval()
         try:
             digest, all_finite, count = compute_model_param_digest(reloaded)
@@ -3623,6 +3666,16 @@ def _dist_barrier(world_size: int) -> None:
     dist.barrier()
 
 
+def _dist_destroy_if_initialized() -> None:
+    try:
+        import torch.distributed as dist  # lazy
+
+        if dist.is_available() and dist.is_initialized():
+            dist.destroy_process_group()
+    except Exception:
+        pass
+
+
 def _rejection_rate_metric(numerator: int, denominator: int, name: str) -> dict[str, Any]:
     if denominator == 0:
         return {
@@ -3667,7 +3720,7 @@ def _write_jsonl(path: Path, records: Sequence[Mapping[str, Any]]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def run_train_step(
+def _run_train_step_impl(
     *,
     backend: PolicyBackend,
     out_dir: Path | str,
@@ -3824,10 +3877,27 @@ def run_train_step(
             None,
         )
         if later_nonzero is None:
-            raise RuntimeError(
+            message = (
                 "no admitted rollout group has non-zero reward variance "
                 f"(scanned {scanned_count} candidates); refusing a zero-gradient update"
             )
+            if rank == 0:
+                _write_json(
+                    out_path / "train_step_diagnostics.json",
+                    {
+                        "status": "error",
+                        "error": "no_nonzero_reward_variance",
+                        "message": message,
+                        "scanned_count": int(scanned_count),
+                        "admitted_group_count": len(admitted_entries),
+                        "batch_size": int(effective_batch_size),
+                        "group_size": int(effective_group_size),
+                        "max_seq_len": int(max_seq_len),
+                        "max_new_tokens": int(max_new_tokens),
+                        "group_summaries": group_summaries,
+                    },
+                )
+            raise RuntimeError(message)
         selected_entries = selected_entries[: effective_batch_size - 1] + [later_nonzero]
     if not any(not entry["advantages"].zero_variance for entry in selected_entries):
         raise RuntimeError("selected batch has no non-zero reward variance group")
@@ -4258,6 +4328,48 @@ def run_train_step(
     return report
 
 
+def run_train_step(
+    *,
+    backend: PolicyBackend,
+    out_dir: Path | str,
+    loaded_training_config: Any | None = None,
+    max_candidate_groups: int = DEFAULT_MAX_CANDIDATE_GROUPS,
+    sampling_temperature: float = DEFAULT_SAMPLING_TEMPERATURE,
+    max_seq_len: int = DEFAULT_MAX_SEQ_LEN,
+    max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
+    max_turns_per_stage: int = DEFAULT_MAX_ASSISTANT_TURNS_PER_STAGE,
+    clip_eps: float = DEFAULT_CLIP_EPS,
+    alignment_tolerance: float = DEFAULT_ALIGNMENT_TOLERANCE,
+    seed: int = 20261217,
+    rank: int = 0,
+    world_size: int = 1,
+    batch_size: int | None = None,
+    group_size: int | None = None,
+    gpu_count_requested: int | None = None,
+) -> dict[str, Any]:
+    try:
+        return _run_train_step_impl(
+            backend=backend,
+            out_dir=out_dir,
+            loaded_training_config=loaded_training_config,
+            max_candidate_groups=max_candidate_groups,
+            sampling_temperature=sampling_temperature,
+            max_seq_len=max_seq_len,
+            max_new_tokens=max_new_tokens,
+            max_turns_per_stage=max_turns_per_stage,
+            clip_eps=clip_eps,
+            alignment_tolerance=alignment_tolerance,
+            seed=seed,
+            rank=rank,
+            world_size=world_size,
+            batch_size=batch_size,
+            group_size=group_size,
+            gpu_count_requested=gpu_count_requested,
+        )
+    finally:
+        _dist_destroy_if_initialized()
+
+
 # ---------------------------------------------------------------------------
 # Blind / held-out evaluation and offline re-grading
 # ---------------------------------------------------------------------------
@@ -4425,7 +4537,7 @@ def _sanitized_checkpoint_label(checkpoint_path: str | None, checkpoint_label: s
     return path.name or checkpoint_label
 
 
-def run_eval_blind(
+def _run_eval_blind_impl(
     *,
     backend: PolicyBackend,
     out_dir: Path | str,
@@ -4585,6 +4697,44 @@ def run_eval_blind(
         _write_json(out_path / "eval_blind_report.json", report)
     report = _dist_broadcast_object(report, rank, world_size)
     return report
+
+
+def run_eval_blind(
+    *,
+    backend: PolicyBackend,
+    out_dir: Path | str,
+    checkpoint_label: str = "base",
+    checkpoint_path: str | None = None,
+    scenario_ids: Sequence[str] | None = None,
+    scenario_ids_file: Path | str | None = None,
+    temperature: float = 0.0,
+    max_seq_len: int = DEFAULT_MAX_SEQ_LEN,
+    max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
+    max_turns_per_stage: int = DEFAULT_MAX_ASSISTANT_TURNS_PER_STAGE,
+    seed: int = 20261217,
+    rank: int = 0,
+    world_size: int = 1,
+    gpu_count_requested: int | None = None,
+) -> dict[str, Any]:
+    try:
+        return _run_eval_blind_impl(
+            backend=backend,
+            out_dir=out_dir,
+            checkpoint_label=checkpoint_label,
+            checkpoint_path=checkpoint_path,
+            scenario_ids=scenario_ids,
+            scenario_ids_file=scenario_ids_file,
+            temperature=temperature,
+            max_seq_len=max_seq_len,
+            max_new_tokens=max_new_tokens,
+            max_turns_per_stage=max_turns_per_stage,
+            seed=seed,
+            rank=rank,
+            world_size=world_size,
+            gpu_count_requested=gpu_count_requested,
+        )
+    finally:
+        _dist_destroy_if_initialized()
 
 
 # ---------------------------------------------------------------------------
