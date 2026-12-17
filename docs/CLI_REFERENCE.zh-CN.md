@@ -66,7 +66,32 @@ recheck demo --out-dir DIR
 
 `ok` 为真时退出码 `0`，否则 `1`。
 
-### 1.6 `recheck control`
+### 1.6 `recheck viz`
+
+生成单文件、完全离线的交互式 HTML 实验报告（等价于 `python -m recheck.delivery.viz`）。未提供证据目录时，视图 A 会自动在临时目录运行离线演示并始终可用；视图 B–D 显示诚实的空状态卡片并给出准确 CLI 命令。
+
+```bash
+recheck viz --out PATH [--evidence-dir DIR] [--demo-json PATH]
+            [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR]
+            [--lang {en,zh}] [--title TEXT]
+```
+
+| 参数 | 含义 |
+|---|---|
+| `--out PATH` | 必需的独立 HTML 报告输出路径。 |
+| `--evidence-dir DIR` | 证据根目录；自动发现 `P7.1/02/sanitized_example.json`（或 `P7.1/01`）、`P5.2/02`、`P4.1/02` 与 `P6.2/01`。 |
+| `--demo-json PATH` | 视图 A 显式指定的 `sanitized_example.json`（覆盖自动发现；若不存在则在临时目录运行 `run_repro_demo`）。 |
+| `--p41-dir DIR` | 覆盖包含 `results.json` 的 P4.1 目录。 |
+| `--p52-dir DIR` | 覆盖 P5.2 目录（`results.json`、`arm_metrics.csv`、`paired_comparisons.csv`、`episodes.jsonl`、`auxiliary_episodes.jsonl`；适用于任意自定义 `experiments.runner` / `p52_analysis` 输出目录）。 |
+| `--p62-dir DIR` | 覆盖 P6.2 目录（`results.json`、`blind_comparison.json`、`train_step_report.json`、`eval_base_episodes.jsonl`、`eval_step1_episodes.jsonl`；适用于任意自定义 `training.rl_loop` 输出目录）。 |
+| `--lang {en,zh}` | 初始显示语言（默认 `en`）；HTML 页面同时提供实时语言切换。 |
+| `--title TEXT` | 自定义 HTML `<title>` 与页头标题。 |
+
+内嵌 JSON 数据先经 `sanitize_obj` 脱敏再做脚本转义（`</`、`<`、`U+2028`、`U+2029`），从数学上杜绝 script 标签逃逸；所有 DOM 节点均通过 `createElement`/`textContent` 构建（不使用 `innerHTML`），HTML 中零外部脚本、样式、字体或 URL。生成后使用 `run_leak_scan` 扫描；若 `leak_count != 0` 则失败关闭（退出码 `1`）。相同输入重复运行字节级完全一致。标准输出为紧凑脱敏 JSON 摘要（`ok`、`views_available`、`sha256`、`size_bytes`、`leak_count`、`default_lang`；绝不输出原始输出路径）。视图 D 始终通过 `_recompute_p62_episode_pass_stats` 按 `outcome.perfect` 重算真实 P6.2 `strict_pass_rate`（`0/350 -> 0/350`），绝不使用历史别名字段。
+
+退出码：`0` HTML 写出且泄漏扫描通过；`1` 泄漏扫描失败或生成错误（输出脱敏 JSON 错误）；`2` 非法 CLI 参数。
+
+### 1.7 `recheck control`
 
 基于 SQLite WAL `Ledger` + `ObjectStore` 的接管控制面。所有子命令都必须提供公共作用域参数 `--root DIR --experiment ID --branch ID --episode ID`，并接受 `--no-realtime-inject`（配置不支持实时注入的模拟 harness）。
 
@@ -114,7 +139,16 @@ python -m recheck.delivery.repro_demo --out-dir DIR
 
 与 `recheck demo` 相同的四条核心流程。输出公开 JSON 结果；`ok` 时退出码 `0`，否则 `1`。
 
-### 2.2 `python -m recheck.delivery.package`
+### 2.2 `python -m recheck.delivery.viz`
+
+```bash
+python -m recheck.delivery.viz --out PATH [--evidence-dir DIR] [--demo-json PATH] \
+  [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR] [--lang {en,zh}] [--title TEXT]
+```
+
+等价于 `recheck viz`：参数、保证、紧凑 JSON 摘要与退出码完全一致。可导入辅助函数：`from recheck.delivery import generate_viz`。
+
+### 2.3 `python -m recheck.delivery.package`
 
 生成 P7.1 交付产物，或独立执行泄漏扫描。
 
@@ -135,7 +169,7 @@ python -m recheck.delivery.package leak-scan \
 
 只给 `--out-dir` 而不给子命令时默认按 `package` 处理。打包成功 / 泄漏扫描通过（`leak_count == 0`）时退出码 `0`，否则 `1`。
 
-### 2.3 `python -m recheck.eval.frozen_suite`
+### 2.4 `python -m recheck.eval.frozen_suite`
 
 运行 P5.1 冻结双域评测套件，在 `--out-dir` 写出 `frozen_manifest.json`、`split_summary.json`、`anticheat_results.json`、`cap_comparison.json` 与 `zero_denom_and_exceptions.json`。
 
@@ -152,7 +186,7 @@ python -m recheck.eval.frozen_suite --formal-blind --out-dir DIR
 
 命令行不接受任何密钥字节。退出码：`0` 成功；`2` 抛出 `ProtocolError`（例如缺少正式密钥环境变量/文件时的 `RECHECK_E_MISSING_FORMAL_SPLIT_KEY`，绝不回退到测试密钥）。
 
-### 2.4 `python -m recheck.harness.capabilities`
+### 2.5 `python -m recheck.harness.capabilities`
 
 预检真实 `claude`、`codex`、`pi` CLI，报告能力、脱敏端点、鉴权状态与失败关闭错误码。
 
@@ -162,7 +196,7 @@ python -m recheck.harness.capabilities [--json]
 
 退出码：`0` 全部 harness 正常（`all_ok` 为真）；`1` 至少一个被阻塞（输出 `BLOCKED <error_code>` 或 JSON 的 `errors`/`harnesses`）。
 
-### 2.5 `python -m recheck.experiments.runner`
+### 2.6 `python -m recheck.experiments.runner`
 
 运行 P5.2 真实模型两阶段实验扫描，带硬停止预算保护与配对分析。
 
@@ -193,7 +227,7 @@ python -m recheck.experiments.runner --out-dir DIR --work-dir DIR \
 
 真实运行需要已鉴权的 `claude`/`codex`/`pi` CLI 与模型端点；dagmem 臂要求 `RECHECK_DAGMEM_BIN` 的 SHA-256 与版本 `0.1.0` 匹配固定值。
 
-### 2.6 `python -m recheck.experiments.p52_analysis`
+### 2.7 `python -m recheck.experiments.p52_analysis`
 
 从不可变轨迹文件离线重算 P5.2 实验臂指标、配对聚类 bootstrap 置信区间及全部 10 张确定性表。
 
@@ -205,7 +239,7 @@ python -m recheck.experiments.p52_analysis --recompute \
 
 `--episodes`、`--auxiliary`（分别为 `episodes.jsonl` 与 `auxiliary_episodes.jsonl` 路径）以及 `--out-dir` 均为必需。`--recompute` 为文档约定的离线重算标志。退出码 `0`。
 
-### 2.7 `python -m recheck.runners.offline`
+### 2.8 `python -m recheck.runners.offline`
 
 对 Verifiers Trace 导出执行冷启动离线重评分（无需也不导入 `verifiers` 运行时、MCP 服务器或网络）。
 
@@ -216,7 +250,7 @@ python -m recheck.runners.offline \
 
 退出码 `0`；打印 JSON 摘要，包含 `total`、`scorable`、`unscorable`、`rescoring_errors` 与 `verifiers_imported`。
 
-### 2.8 `python -m recheck.training.p61_audit`
+### 2.9 `python -m recheck.training.p61_audit`
 
 运行 P6.1 审计套件：训练栈锁定/配置校验、准入套件与血缘撤销传播。指定 `--out-dir` 时写出审计产物。
 
@@ -226,7 +260,7 @@ python -m recheck.training.p61_audit --out-dir DIR
 
 打印 JSON 摘要（`all_gates_passed`、`admission_passed`、`admitted_groups`、`rejected_groups`、`lineage_passed`）。全部门禁通过时退出码 `0`，否则 `1`。
 
-### 2.9 `python -m recheck.training.rl_loop`
+### 2.10 `python -m recheck.training.rl_loop`
 
 P6.2 真实单步 RL 训练闭环与确定性贪心盲测评估。GPU 导入全部延迟加载；`--backend mock` 可在无 PyTorch 的离线环境中走通完整 CLI 路径。
 
@@ -288,6 +322,7 @@ python -m recheck.training.rl_loop eval-blind \
 | `recheck doctor` | `ok` / `ok_isolated` | 固定仓库不匹配 | 参数错误 |
 | `recheck validate` | 模型合法 | 文件/JSON/校验错误 | 参数错误 |
 | `recheck demo` / `repro_demo` | `ok` | 演示失败 | 参数错误 |
+| `recheck viz` / `delivery.viz` | HTML 写出且 `leak_count == 0` | 泄漏扫描失败 / 生成错误 | 参数错误 |
 | `recheck control ...` | 生效 / inspect 成功 | 回执状态不是 `applied` | `ProtocolError` / OS / 取值 / JSON 错误 |
 | `delivery.package package` | 打包成功 | 泄漏扫描失败 / ok 为假 | 参数错误 |
 | `delivery.package leak-scan` | `leak_count == 0` | 发现命中 | 参数错误 |

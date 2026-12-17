@@ -6,3 +6,15 @@ dist/
 build/
 *.egg-info/
 .DS_Store
+.env
+.env.*
+*.key
+*.pem
+*.log
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+recheck_report*.html
+viz_out/

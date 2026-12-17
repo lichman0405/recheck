@@ -9,7 +9,7 @@
 ```text
 +-----------------------------------------------------------------------------------+
 |                              交付与可复现层 DELIVERY                              |
-|  recheck.delivery.repro_demo | recheck.delivery.package | leak scan | examples/    |
+|  recheck.delivery.repro_demo | recheck.delivery.viz | package | leak scan | examples/ |
 +-----------------------------------------------------------------------------------+
                                     ^
 +-----------------------------------------------------------------------------------+
@@ -68,6 +68,8 @@
 
 数据自下而上流动：上层只消费不可变协议模型与账本/图原语；底层从不导入可选集成或上层实验代码。
 
+交付层还提供 `recheck.delivery.viz`（`recheck viz` / `python -m recheck.delivery.viz`）：仅依赖 Python 标准库 + 核心 `recheck`，只读加载脱敏 P7.1 示例与可选 P5.2 / P4.1 / P6.2 产物，输出单个自包含离线 HTML（内联 CSS、内联 SVG、内联 JavaScript、脱敏并脚本转义 JSON，零外部 URL）。视图 D 通过 `_recompute_p62_episode_pass_stats` 按 `outcome.perfect` 重算真实 P6.2 `strict_pass_rate`，不使用历史别名字段；若输出泄漏扫描非零则失败关闭。
+
 ## 2. 核心设计不变量
 
 1. **阶段隔离与封存**：第一阶段只暴露 `Stage1View`；只有在提交与不可变 `Stage1Seal` 匹配后才释放第二阶段。封存提交哈希与视图哈希绑定握手，未来修订、隐藏答案与私有真值绝不进入公开输入。
@@ -84,7 +86,7 @@
 ```text
 src/
 ├── recheck/
-│   ├── cli.py                      # `recheck` CLI：doctor、schema export、validate、demo、control
+│   ├── cli.py                      # `recheck` CLI：doctor、schema export、validate、demo、viz、control
 │   ├── doctor.py                   # 离线环境与固定版本诊断
 │   ├── pins.py                     # 上游仓库固定 commit
 │   ├── verifiers_lock.py           # 锁定 Verifiers wheel 元数据与校验
@@ -107,7 +109,7 @@ src/
 │   ├── runners/                    # materials_runtime.py、offline.py
 │   ├── training/                   # lock.py、admission.py、lineage.py、p61_audit.py、rl_loop.py、
 │   │   └── configs/prime_rl_recheck_v1.toml
-│   └── delivery/                   # repro_demo.py、package.py、sanitize.py
+│   └── delivery/                   # repro_demo.py、viz.py、package.py、sanitize.py
 ├── recheck_materials/              # Verifiers 原生插件包（RecheckMaterialsEnv/Taskset）
 examples/                           # 可运行的核心离线示例脚本
 tests/                              # pytest 测试；标记：verifiers、dagmem、sure
@@ -132,4 +134,4 @@ tests/                              # pytest 测试；标记：verifiers、dagme
 | 11 | [EXPERIMENTS_V1.md](EXPERIMENTS_V1.md) | 运行真实模型实验扫描、预算保护、配对 bootstrap 分析或离线重算表时。 |
 | 12 | [TRAINING_ADMISSION_V1.md](TRAINING_ADMISSION_V1.md) | 校验训练栈锁定、整组准入/隔离、数据血缘或发布门禁时。 |
 | 13 | [TRAINING_RL_LOOP_V1.md](TRAINING_RL_LOOP_V1.md) | 运行 P6.2 train-step/eval-blind 闭环、对齐/掩码证明、检查点重载或解读 P6.2 指标时。 |
-| 14 | [DELIVERY_V1.md](DELIVERY_V1.md) | 复现 P7.1 演示、构建交付包或执行泄漏扫描时。 |
+| 14 | [DELIVERY_V1.md](DELIVERY_V1.md) | 复现 P7.1 演示、渲染离线交互式 `recheck viz` 报告、构建交付包或执行泄漏扫描时。 |

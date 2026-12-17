@@ -290,6 +290,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory where sanitized_example.json and repro_summary.json are written.",
     )
 
+    viz_parser = subparsers.add_parser(
+        "viz",
+        help="Generate a self-contained offline interactive HTML experiment report.",
+    )
+    viz_parser.add_argument("--out", type=Path, required=True, help="Output path for the standalone HTML report.")
+    viz_parser.add_argument(
+        "--evidence-dir",
+        type=Path,
+        default=None,
+        help="Root evidence directory (auto-discovers P7.1/02, P5.2/02, P4.1/02 and P6.2/01).",
+    )
+    viz_parser.add_argument(
+        "--demo-json",
+        type=Path,
+        default=None,
+        help="Explicit sanitized_example.json path (runs the offline demo if absent).",
+    )
+    viz_parser.add_argument("--p41-dir", type=Path, default=None, help="Override P4.1 results.json directory.")
+    viz_parser.add_argument("--p52-dir", type=Path, default=None, help="Override P5.2 output directory.")
+    viz_parser.add_argument("--p62-dir", type=Path, default=None, help="Override P6.2 output directory.")
+    viz_parser.add_argument("--lang", choices=("en", "zh"), default="en", help="Initial display language.")
+    viz_parser.add_argument("--title", default=None, help="Custom HTML title and header title.")
+
     _build_control_parser(subparsers)
     return parser
 
@@ -326,6 +349,33 @@ def main(argv: list[str] | None = None) -> int:
         public = {key: value for key, value in result.items() if key != "out_dir"}
         print(canonical_json_text(public))
         return 0 if result["ok"] else 1
+
+    if args.command == "viz":
+        from recheck.delivery.sanitize import sanitize_text
+        from recheck.delivery.viz import generate_viz
+
+        try:
+            summary = generate_viz(
+                args.out,
+                evidence_dir=args.evidence_dir,
+                demo_json=args.demo_json,
+                p41_dir=args.p41_dir,
+                p52_dir=args.p52_dir,
+                p62_dir=args.p62_dir,
+                lang=args.lang,
+                title=args.title,
+            )
+        except Exception as exc:  # fail closed with a sanitized error payload
+            print(
+                json.dumps(
+                    {"ok": False, "error": sanitize_text(str(exc)), "error_type": type(exc).__name__},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return 1
+        print(json.dumps(summary, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        return 0 if summary.get("ok") else 1
 
     if args.command == "schema" and args.schema_command == "export":
         digests = export_schemas(args.out_dir)

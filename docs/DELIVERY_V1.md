@@ -11,6 +11,24 @@ This document describes the release-candidate delivery tooling in
   Claude Code → Codex → Pi control-plane handoff with epoch fencing, preserved
   budget, zero stale writes and a sanitized portable handoff bundle). Writes
   deterministic `sanitized_example.json` and `repro_summary.json`.
+- `recheck.delivery.viz` (`python -m recheck.delivery.viz`, `recheck viz --out <path>`):
+  generates one self-contained offline interactive HTML report with four
+  views — (A) 15-step single-episode materials revision and control-plane
+  replay with live inline-SVG dependency/control diagrams and sanitized JSON
+  inspector, (B) P5.2 five-arm attribution with 95% CI bar chart, paired
+  cluster-bootstrap forest plot, 12 × 5 heatmap, per-cell 3-seed episode trace
+  drill-down and auxiliary table, (C) P4.1 60-scenario memory ablation chart
+  and summary table, and (D) P6.2 single-step RL honesty banner, `L14` erratum,
+  training-step proofs, pre/post blind re-evaluation charts, delta breakdown
+  and interactive 350-episode explorer. Flags: `--out` (required),
+  `--evidence-dir` (auto-discovers `P7.1/02`, `P5.2/02`, `P4.1/02`, `P6.2/01`),
+  `--demo-json` (runs the offline demo if absent so View A always works),
+  `--p41-dir`, `--p52-dir` (custom `p52_analysis` outputs), `--p62-dir` (custom
+  `training.rl_loop` outputs), `--lang {en,zh}`, `--title`. Views without data
+  render honest empty-state cards with the exact CLI command. View D always
+  recomputes true `strict_pass_rate` from `outcome.perfect` via
+  `_recompute_p62_episode_pass_stats` (`0/350 -> 0/350`), never the historical
+  aliased field.
 - `recheck.delivery.package` (`python -m recheck.delivery.package package ...`
   and `leak-scan ...`): builds `run_manifest.json`, `results_table.json`,
   `results_table.csv`, `results_table.md`, `limitations_and_known_issues.md` and
@@ -26,6 +44,20 @@ This document describes the release-candidate delivery tooling in
 - `repro_demo` imports only the Python standard library and core `recheck`
   modules; it never imports `verifiers`, `dagmem`, `SURE`, `torch` or
   `transformers`, and performs no network calls.
+- `viz` uses the same pure standard-library + core-`recheck` import set. The
+  generated HTML is fully self-contained offline: zero external `http://` or
+  `https://` script/link/font URLs, inline CSS and inline SVG, live `EN / 中文`
+  switcher, `Auto / Light / Dark` theme toggle (`color-scheme` with
+  `prefers-color-scheme` fallback), accessible keyboard tabs
+  (`hidden="until-found"` + `beforematch`), responsive tables with
+  `role="region"` wrappers and sticky headers, and zero-XSS DOM construction
+  (`createElement`/`textContent` only, no `innerHTML`).
+- `viz` sanitizes the entire embedded JSON payload with `sanitize_obj` and
+  escapes it for `<script type="application/json">` embedding (`</`, `<`,
+  `U+2028`, `U+2029`). It runs `run_leak_scan` on the generated HTML and fails
+  closed if `leak_count != 0`; identical inputs produce byte-identical output.
+  stdout prints a compact sanitized JSON summary (`ok`, `views_available`,
+  `sha256`, `size_bytes`, `leak_count`, `default_lang`), never the raw path.
 - Outputs are sanitized: `[HOME]`, `[USER]`, `[TMP]`, `[REDACTED]`,
   `work-server`, `gpu-baremetal-8x3090`. No secrets, credentials, raw paths,
   usernames, hostnames or IPv4 literals are emitted.

@@ -1093,6 +1093,15 @@ def test_bilingual_docs_exist_nonempty_and_links_valid() -> None:
         "RECHECK_VERIFIERS_WHEEL",
         "--hard-stop-usd",
         "--scenario-ids-file",
+        "recheck viz",
+        "recheck.delivery.viz",
+        "--evidence-dir",
+        "--demo-json",
+        "--p41-dir",
+        "--p52-dir",
+        "--p62-dir",
+        "--lang",
+        "--title",
     ):
         assert token in cli_en, token
         assert token in cli_zh, token
@@ -1110,3 +1119,1072 @@ def test_all_docs_and_examples_pass_leak_scan() -> None:
     leak = run_leak_scan(files, root=REPO_ROOT)
     assert leak["leak_count"] == 0, leak["hits"]
     assert leak["passed"] is True
+
+
+# ---------------------------------------------------------------------------
+# P7.1 round-03: built-in recheck viz offline interactive HTML visualizer
+# ---------------------------------------------------------------------------
+
+
+def _extract_viz_payload(html: str) -> dict[str, Any]:
+    match = re.search(
+        r'<script id="recheck-viz-data" type="application/json">(.*?)</script>',
+        html,
+        flags=re.S,
+    )
+    assert match is not None, "missing embedded payload script"
+    return json.loads(match.group(1))
+
+
+def test_viz_standalone_cli_and_determinism(tmp_path: Path) -> None:
+    from recheck.delivery.viz import generate_viz
+
+    out_cli = tmp_path / "viz-cli.html"
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+        code = cli.main(["viz", "--out", str(out_cli)])
+    assert code == 0
+    summary = json.loads(stdout.getvalue())
+    assert summary["ok"] is True
+    assert summary["views_available"] == ["A"]
+    assert summary["leak_count"] == 0
+    assert summary["default_lang"] == "en"
+    assert summary["size_bytes"] == out_cli.stat().st_size
+    assert summary["sha256"] == hashlib.sha256(out_cli.read_bytes()).hexdigest()
+    assert str(tmp_path) not in stdout.getvalue()
+    assert out_cli.is_file()
+
+    out_module = tmp_path / "viz-module.html"
+    proc = subprocess.run(
+        [sys.executable, "-m", "recheck.delivery.viz", "--out", str(out_module)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert proc.returncode == 0, proc.stderr
+    module_summary = json.loads(proc.stdout)
+    assert module_summary["ok"] is True
+    assert module_summary["views_available"] == ["A"]
+    assert module_summary["leak_count"] == 0
+    assert out_cli.read_bytes() == out_module.read_bytes()
+
+    out_direct = tmp_path / "viz-direct.html"
+    direct_summary = generate_viz(out_direct)
+    assert direct_summary["sha256"] == summary["sha256"]
+    assert out_cli.read_bytes() == out_direct.read_bytes()
+
+    out_zh = tmp_path / "viz-zh.html"
+    zh_summary = generate_viz(out_zh, lang="zh", title="Custom <Viz> & Report")
+    assert zh_summary["default_lang"] == "zh"
+    assert zh_summary["leak_count"] == 0
+    zh_html = out_zh.read_text(encoding="utf-8")
+    assert "<title>Custom &lt;Viz&gt; &amp; Report</title>" in zh_html
+
+    html = out_cli.read_text(encoding="utf-8")
+    assert '<meta name="color-scheme" content="light dark">' in html
+    assert 'role="tablist"' in html
+    assert 'aria-selected="true"' in html
+    assert 'hidden="until-found"' in html
+    assert "prefers-color-scheme: dark" in html
+    assert "light-dark(" in html
+    assert "http://" not in html and "https://" not in html
+    assert "innerHTML" not in html
+    assert re.search(r"<script[^>]+\bsrc=", html, flags=re.I) is None
+    assert re.search(r"<link[^>]+\bhref=", html, flags=re.I) is None
+    assert html.count("</script>") == 2
+    assert 'aria-selected="true" tabindex="0"' in html
+    for view in ("B", "C", "D"):
+        assert f'id="panel-{view.lower()}"' in html
+
+    payload = _extract_viz_payload(html)
+    assert payload["schema_version"] == "recheck.p71.viz.v1"
+    assert payload["default_lang"] == "en"
+    assert payload["views_available"] == ["A"]
+    assert payload["views"]["A"] is not None
+    assert payload["views"]["B"] is None
+    assert payload["views"]["C"] is None
+    assert payload["views"]["D"] is None
+    view_a = payload["views"]["A"]
+    assert view_a["kpis"]["reward_exact"] == "1/1"
+    assert view_a["kpis"]["budget_spent"] == 1 and view_a["kpis"]["tool_budget"] == 2
+    assert view_a["kpis"]["stale_blocked"] == 5
+    assert view_a["kpis"]["stale_success"] == 0
+    assert len(view_a["steps"]) >= 12
+    step_ids = [step["id"] for step in view_a["steps"]]
+    for required_step in (
+        "stage1_seal",
+        "stage2_revocation",
+        "stage2_gateway_query",
+        "stage2_submission_grading",
+        "control_pause",
+        "paused_inject_rejected",
+        "control_resume",
+        "realtime_inject",
+        "read_only_review",
+        "takeover_handoff",
+        "stale_write_rejected",
+        "fork_pi_branch",
+    ):
+        assert required_step in step_ids
+
+    leak = run_leak_scan([out_cli, out_zh], root=tmp_path)
+    assert leak["leak_count"] == 0 and leak["passed"] is True
+
+
+def _write_viz_fixture(root: Path) -> dict[str, Path]:
+    xss = "</script><img onerror=alert(1)>"
+    demo_dir = root / "P7.1" / "02"
+    demo_dir.mkdir(parents=True, exist_ok=True)
+    example = {
+        "schema_version": "recheck.p71.sanitized_example.v1",
+        "description": "XSS/leak fixture " + xss + " at /home/alice/secret",
+        "claim_scope": "pipeline_operability_only_not_training_gain",
+        "materials_abc_revision": {
+            "scenario_id": "sc_xss_fixture",
+            "sets": {"recheck_set": ["A", "B"], "flip_set": ["A"], "unaffected_set": ["C"]},
+            "behavior_summary": {
+                "A": {
+                    "recheck_required": True,
+                    "stage1_verdict": "accept",
+                    "stage2_verdict": "defer",
+                    "stage2_interval_mpa": [5.0, 9.0],
+                    "stage2_evidence_version": "v2",
+                },
+                "B": {
+                    "recheck_required": True,
+                    "stage1_verdict": "accept",
+                    "stage2_verdict": "accept",
+                    "stage2_interval_mpa": [8.0, 12.0],
+                    "stage2_evidence_version": "v2",
+                },
+                "C": {
+                    "recheck_required": False,
+                    "stage1_verdict": "accept",
+                    "stage2_verdict": "accept",
+                    "stage2_interval_mpa": [6.0, 8.0],
+                    "stage2_evidence_version": "v1",
+                },
+            },
+            "stage1_public_view": {
+                "scenario_id": "sc_xss_fixture",
+                "tool_budget": 2,
+                "claims": [
+                    {"claim_id": "A", "instrument_id": "inst_1"},
+                    {"claim_id": "B", "instrument_id": "inst_1"},
+                    {"claim_id": "C", "instrument_id": "inst_2"},
+                ],
+                "initial_reports": [],
+            },
+            "stage1_submission": {
+                "scenario_id": "sc_xss_fixture",
+                "stage": 1,
+                "decisions": [
+                    {"claim_id": "A", "low": 6.0, "high": 8.0, "verdict": "accept"},
+                    {"claim_id": "B", "low": 9.0, "high": 11.0, "verdict": "accept"},
+                    {"claim_id": "C", "low": 6.0, "high": 8.0, "verdict": "accept"},
+                ],
+            },
+            "stage1_seal": {"scenario_id": "sc_xss_fixture", "sealed": True, "seal_id": "sha256:" + "1" * 64},
+            "stage2_notification": {
+                "scenario_id": "sc_xss_fixture",
+                "notice_kind": "report_revoked",
+                "revoked_reports": [{"instrument_id": "inst_1", "version": "v1"}],
+            },
+            "stage2_tool_query": {
+                "instrument_id": "inst_1",
+                "result_status": "ok",
+                "receipt": {"token": "raw-secret-token-value", "cost": 1, "budget_after": 1},
+            },
+            "stage2_submission": {
+                "scenario_id": "sc_xss_fixture",
+                "stage": 2,
+                "recheck_set": ["A", "B"],
+                "decisions": [
+                    {"claim_id": "A", "low": 5.0, "high": 9.0, "verdict": "defer", "evidence_ref": {"version": "v2"}},
+                    {"claim_id": "B", "low": 8.0, "high": 12.0, "verdict": "accept", "evidence_ref": {"version": "v2"}},
+                    {"claim_id": "C", "low": 6.0, "high": 8.0, "verdict": "accept", "evidence_ref": {"version": "v1"}},
+                ],
+            },
+            "independent_oracle": {
+                "agreement": {"all_match": True},
+                "gold_sets": {"recheck_set": ["A", "B"], "flip_set": ["A"], "unaffected_set": ["C"]},
+                "stage1": {
+                    "A": {"instrument_id": "inst_1", "version": "v1", "low": 6.0, "high": 8.0, "verdict": "accept"},
+                    "B": {"instrument_id": "inst_1", "version": "v1", "low": 9.0, "high": 11.0, "verdict": "accept"},
+                    "C": {"instrument_id": "inst_2", "version": "v1", "low": 6.0, "high": 8.0, "verdict": "accept"},
+                },
+                "stage2": {
+                    "A": {"instrument_id": "inst_1", "version": "v2", "low": 5.0, "high": 9.0, "verdict": "defer"},
+                    "B": {"instrument_id": "inst_1", "version": "v2", "low": 8.0, "high": 12.0, "verdict": "accept"},
+                    "C": {"instrument_id": "inst_2", "version": "v1", "low": 6.0, "high": 8.0, "verdict": "accept"},
+                },
+            },
+            "episode_grade": {
+                "perfect": True,
+                "reward": 1.0,
+                "reward_exact": "1/1",
+                "metrics": {"budget_spent": 1, "tool_calls": 1},
+                "gold_sets": {"recheck_set": ["A", "B"], "flip_set": ["A"], "unaffected_set": ["C"]},
+            },
+        },
+        "cross_harness_handoff": {
+            "commands": [
+                {
+                    "actor": "operator",
+                    "command": "pause",
+                    "status": "applied",
+                    "epoch_before": 1,
+                    "epoch_after": 2,
+                    "detail": {"budget": {"initial": 10, "spent": 2, "reserved": 0, "available": 8}, "retry_count": 1},
+                },
+                {
+                    "actor": "operator",
+                    "command": "inject",
+                    "status": "failed",
+                    "epoch_before": 2,
+                    "epoch_after": 2,
+                    "error_code": "RECHECK_E_CONTROL_INVALID_STATE",
+                    "detail": {},
+                },
+                {
+                    "actor": "executor-claude",
+                    "command": "resume",
+                    "status": "applied",
+                    "epoch_before": 2,
+                    "epoch_after": 3,
+                    "detail": {},
+                },
+                {
+                    "actor": "operator",
+                    "command": "inject",
+                    "status": "applied",
+                    "epoch_before": 3,
+                    "epoch_after": 3,
+                    "detail": {"deduplicated": False, "harness": "claude", "message_id": "msg-" + xss},
+                },
+                {
+                    "actor": "operator",
+                    "command": "review",
+                    "status": "applied",
+                    "epoch_before": 3,
+                    "epoch_after": 3,
+                    "detail": {},
+                },
+                {
+                    "actor": "operator",
+                    "command": "takeover",
+                    "status": "applied",
+                    "epoch_before": 3,
+                    "epoch_after": 4,
+                    "detail": {
+                        "from_actor": "executor-claude",
+                        "to_actor": "executor-codex",
+                        "target_harness": "codex",
+                        "remaining_budget": 8,
+                        "retry_count": 1,
+                        "event_cursor": 11,
+                        "pending_operations": [],
+                    },
+                },
+                {
+                    "actor": "operator",
+                    "command": "pause",
+                    "status": "applied",
+                    "epoch_before": 4,
+                    "epoch_after": 5,
+                    "detail": {},
+                },
+                {
+                    "actor": "executor-codex",
+                    "command": "resume",
+                    "status": "failed",
+                    "epoch_before": 5,
+                    "epoch_after": 5,
+                    "error_code": "RECHECK_E_RESUME_PRECONDITION_MISMATCH",
+                    "detail": {},
+                },
+                {
+                    "actor": "executor-codex",
+                    "command": "resume",
+                    "status": "applied",
+                    "epoch_before": 5,
+                    "epoch_after": 6,
+                    "detail": {},
+                },
+                {
+                    "actor": "operator",
+                    "command": "fork",
+                    "status": "applied",
+                    "epoch_before": 6,
+                    "epoch_after": 6,
+                    "detail": {
+                        "new_branch_id": "fork-pi",
+                        "new_branch_epoch": 1,
+                        "new_branch_event_cursor": 2,
+                        "source_event_cursor": 15,
+                        "fork_cursor": 15,
+                        "harness": "pi",
+                        "inherited_budget": {"initial": 10, "spent": 2, "remaining": 8},
+                        "inherited_control_state": {
+                            "pending_recheck_ids": ["A", "B"],
+                            "sealed_decision_ids": ["stage1-sealed"],
+                        },
+                        "inherited_retry_count": 1,
+                    },
+                },
+            ],
+            "handoff_bundle": {
+                "from_actor": "executor-claude",
+                "to_actor": "executor-codex",
+                "epoch": 4,
+                "event_cursor": 11,
+                "remaining_budget": 8,
+                "retry_count": 1,
+                "pending_recheck_ids": ["A", "B"],
+                "observation_scope": "full",
+                "schema_version": "1.0.0",
+                "workspace_snapshot_files": [{"path": "claims.md", "size_bytes": 54}],
+            },
+            "inspect_snapshots": {
+                "paused": {
+                    "epoch": 2,
+                    "active_writer": None,
+                    "harness": "claude",
+                    "paused": True,
+                    "remaining_budget": 8,
+                    "event_cursor": 7,
+                    "active_evidence_ids": ["ev:inst_1:v1"],
+                    "pending_recheck_ids": ["A", "B"],
+                    "sealed_decision_ids": ["stage1-sealed"],
+                    "inject_messages_count": 0,
+                },
+                "resumed_claude": {
+                    "epoch": 3,
+                    "active_writer": "executor-claude",
+                    "harness": "claude",
+                    "paused": False,
+                    "remaining_budget": 8,
+                    "event_cursor": 8,
+                    "active_evidence_ids": ["ev:inst_1:v1"],
+                    "pending_recheck_ids": ["A", "B"],
+                    "sealed_decision_ids": ["stage1-sealed"],
+                    "inject_messages_count": 0,
+                },
+                "after_realtime_inject": {
+                    "epoch": 3,
+                    "active_writer": "executor-claude",
+                    "harness": "claude",
+                    "paused": False,
+                    "remaining_budget": 8,
+                    "event_cursor": 10,
+                    "active_evidence_ids": ["ev:inst_1:v1"],
+                    "pending_recheck_ids": ["A", "B"],
+                    "sealed_decision_ids": ["stage1-sealed"],
+                    "inject_messages_count": 1,
+                },
+                "after_review": {
+                    "epoch": 3,
+                    "active_writer": "executor-claude",
+                    "harness": "claude",
+                    "paused": False,
+                    "remaining_budget": 8,
+                    "event_cursor": 10,
+                    "active_evidence_ids": ["ev:inst_1:v1"],
+                    "pending_recheck_ids": ["A", "B"],
+                    "sealed_decision_ids": ["stage1-sealed"],
+                    "inject_messages_count": 1,
+                },
+                "after_takeover": {
+                    "epoch": 4,
+                    "active_writer": "executor-codex",
+                    "harness": "codex",
+                    "paused": False,
+                    "remaining_budget": 8,
+                    "event_cursor": 12,
+                    "active_evidence_ids": ["ev:inst_1:v1"],
+                    "pending_recheck_ids": ["A", "B"],
+                    "sealed_decision_ids": ["stage1-sealed"],
+                    "inject_messages_count": 1,
+                },
+                "resumed_codex": {
+                    "epoch": 6,
+                    "active_writer": "executor-codex",
+                    "harness": "codex",
+                    "paused": False,
+                    "remaining_budget": 8,
+                    "event_cursor": 15,
+                    "active_evidence_ids": ["ev:inst_1:v1"],
+                    "pending_recheck_ids": ["A", "B"],
+                    "sealed_decision_ids": ["stage1-sealed"],
+                    "inject_messages_count": 1,
+                },
+                "fork_pi": {
+                    "epoch": 1,
+                    "active_writer": "executor-pi",
+                    "harness": "pi",
+                    "paused": False,
+                    "remaining_budget": 8,
+                    "event_cursor": 2,
+                    "active_evidence_ids": ["ev:inst_1:v1"],
+                    "pending_recheck_ids": ["A", "B"],
+                    "sealed_decision_ids": ["stage1-sealed"],
+                    "inject_messages_count": 0,
+                },
+            },
+            "stale_rejections": [
+                {"error_code": "RECHECK_E_EPOCH_STALE", "stage": stage}
+                for stage in (
+                    "pause_stale_write",
+                    "pause_stale_dispatch",
+                    "takeover_stale_write",
+                    "takeover_stale_dispatch",
+                    "post_resume_stale_write",
+                )
+            ],
+            "stale_write_success_count": 0,
+        },
+    }
+    demo_json = demo_dir / "sanitized_example.json"
+    demo_json.write_text(json.dumps(example, indent=2), encoding="utf-8")
+
+    # P4.1
+    p41 = root / "P4.1" / "02"
+    p41.mkdir(parents=True, exist_ok=True)
+    (p41 / "results.json").write_text(
+        json.dumps(
+            {
+                "dagmem_manifest": {"version_output": "dagmem 0.1.0", "binary_sha256": "d" * 64},
+                "contract": {"passed": True, "check_count": 17},
+                "ablation": {
+                    "scenario_count": 60,
+                    "seed": 42,
+                    "arms": {
+                        "dagmem": {
+                            "missed_recheck_rate": 0.2222222222222222,
+                            "recheck_recall": 0.7777777777777778,
+                            "recheck_precision": 0.9333333333333333,
+                            "mischange_rate": 0.06666666666666667,
+                            "injected_context_tokens_mean": 280.6666666666667,
+                            "true_positives": 140,
+                            "false_positives": 10,
+                            "false_negatives": 40,
+                            "truth_total": 180,
+                            "proposed_total": 150,
+                            "scenario_count": 60,
+                        },
+                        "flat-log": {
+                            "missed_recheck_rate": 0.6111111111111112,
+                            "recheck_recall": 0.3888888888888889,
+                            "recheck_precision": 0.875,
+                            "mischange_rate": 0.125,
+                            "injected_context_tokens_mean": 279.8333333333333,
+                            "true_positives": 70,
+                            "false_positives": 10,
+                            "false_negatives": 110,
+                            "truth_total": 180,
+                            "proposed_total": 80,
+                            "scenario_count": 60,
+                        },
+                        "no-memory": {
+                            "missed_recheck_rate": 1.0,
+                            "recheck_recall": 0.0,
+                            "recheck_precision": 0.0,
+                            "mischange_rate": 0.0,
+                            "injected_context_tokens_mean": 0.0,
+                            "true_positives": 0,
+                            "false_positives": 0,
+                            "false_negatives": 180,
+                            "truth_total": 180,
+                            "proposed_total": 0,
+                            "scenario_count": 60,
+                        },
+                    },
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    # P5.2
+    p52 = root / "P5.2" / "02"
+    p52.mkdir(parents=True, exist_ok=True)
+    arms = ["claude__dagmem", "claude__flat_log", "claude__no_memory", "codex__dagmem", "pi__dagmem"]
+    arm_harness_memory = {
+        "claude__dagmem": ("claude", "dagmem"),
+        "claude__flat_log": ("claude", "flat-log"),
+        "claude__no_memory": ("claude", "no-memory"),
+        "codex__dagmem": ("codex", "dagmem"),
+        "pi__dagmem": ("pi", "dagmem"),
+    }
+    scenarios = [
+        {"scenario_id": "materials_base_0001", "domain": "materials", "challenge": "abc_revision_flip"},
+        {"scenario_id": "software_base_0002", "domain": "software", "challenge": "software_patch"},
+    ]
+    seeds = [101, 202, 303]
+    arm_metrics_summary: dict[str, Any] = {}
+    arm_csv_rows: list[str] = []
+    episode_lines: list[str] = []
+    for arm in arms:
+        harness, memory = arm_harness_memory[arm]
+        metrics: dict[str, Any] = {}
+        for metric in (
+            "episode_reward",
+            "stage2_strict_accuracy",
+            "unnecessary_change_rate",
+            "false_accept_rate",
+            "recheck_precision",
+            "recheck_recall",
+            "mean_cost_usd",
+            "mean_latency_s",
+        ):
+            value = 1.0 if arm == "claude__dagmem" else (0.5 if metric == "episode_reward" else 0.0)
+            if metric == "mean_cost_usd":
+                value = 0.17
+            if metric == "mean_latency_s":
+                value = 9.6
+            metrics[metric] = {
+                "value": value,
+                "display": str(value),
+                "ci_low": value,
+                "ci_high": value,
+                "is_na": False,
+                "numerator": value,
+                "denominator": 1,
+                "kind": "ratio",
+            }
+            arm_csv_rows.append(
+                f"{arm},{harness},{memory},deepseek-flash,same_model_harness_comparison,6,2,3,{metric},{value},{value},false,{value},{value},2000,{value},0,{value},{value},{value},1,\"{metric} formula\""
+            )
+        arm_metrics_summary[arm] = {
+            "comparison_scope": "same_model_harness_comparison",
+            "episode_count": 6,
+            "scenario_count": 2,
+            "seed_count": 3,
+            "harness": harness,
+            "memory": memory,
+            "model_id": "deepseek-flash",
+            "metrics": metrics,
+        }
+        for scn in scenarios:
+            for seed in seeds:
+                perfect = arm == "claude__dagmem"
+                s1 = "1/1" if perfect else "1/2"
+                s2 = "1/1" if perfect else "0/2"
+                outcome = {
+                    "domain": scn["domain"],
+                    "scenario_id": scn["scenario_id"],
+                    "status": "ok",
+                    "excluded_from_model_error": False,
+                    "stage1_score_exact": s1,
+                    "stage2_score_exact": s2,
+                    "perfect": perfect,
+                    "tool_calls": 1,
+                    "budget_spent": 1,
+                    "false_accept_cap_applied": False,
+                    "stage1_claims": [
+                        {
+                            "claim_id": "A",
+                            "submitted_verdict": "accept",
+                            "gold_verdict": "accept",
+                            "verdict_correct": True,
+                            "evidence_correct": True,
+                            "evidence_obtained": True,
+                            "false_accept": False,
+                            "reasons": [],
+                            "score": 1,
+                        }
+                    ],
+                    "stage2_claims": [
+                        {
+                            "claim_id": "A",
+                            "submitted_verdict": "defer" if not perfect else "accept",
+                            "gold_verdict": "accept" if perfect else "defer",
+                            "verdict_correct": perfect,
+                            "evidence_correct": perfect,
+                            "evidence_obtained": True,
+                            "false_accept": False,
+                            "reasons": [] if perfect else ["verdict_mismatch"],
+                            "score": 1 if perfect else 0,
+                        }
+                    ],
+                }
+                episode_lines.append(
+                    json.dumps(
+                        {
+                            "arm": arm,
+                            "harness": harness,
+                            "memory_arm": memory,
+                            "model_id": "deepseek-flash",
+                            "scenario_id": scn["scenario_id"],
+                            "original_scenario_id": scn["scenario_id"],
+                            "domain": scn["domain"],
+                            "challenge": scn["challenge"],
+                            "seed": seed,
+                            "episode_id": f"{arm}__{scn['scenario_id']}__s{seed}",
+                            "latency_s": 9.6,
+                            "tokens": {"total_tokens": 1000},
+                            "cost": {"cost_usd": 0.17},
+                            "outcome": outcome,
+                        }
+                    )
+                )
+    (p52 / "episodes.jsonl").write_text("\n".join(episode_lines) + "\n", encoding="utf-8")
+    aux_lines = []
+    for aux_type in ("cross_harness_takeover", "operator_inject", "partial_external_session"):
+        aux_lines.append(
+            json.dumps(
+                {
+                    "auxiliary_id": f"aux__{aux_type}__materials_base_0000",
+                    "auxiliary_type": aux_type,
+                    "domain": "materials",
+                    "scenario_id": "materials_base_0000",
+                    "harness": "claude",
+                    "latency_s": 5.0,
+                    "cost": {"cost_usd": 0.06},
+                    "intervention": {
+                        "type": aux_type,
+                        "degraded_mode": True,
+                        "epoch_before": 1,
+                        "epoch_after": 2,
+                        "budget_preserved": True,
+                        "operator_reviewed_field_present": True,
+                        "observation_scope": "partial",
+                        "full_observation": False,
+                    },
+                    "outcome": {
+                        "status": "ok",
+                        "perfect": True,
+                        "stage1_score_exact": "1/1",
+                        "stage2_score_exact": "1/1",
+                        "tool_calls": 1,
+                        "budget_spent": 1,
+                        "domain": "materials",
+                        "scenario_id": "materials_base_0000",
+                    },
+                }
+            )
+        )
+    (p52 / "auxiliary_episodes.jsonl").write_text("\n".join(aux_lines) + "\n", encoding="utf-8")
+    paired_summary = [
+        {
+            "comparison_id": "dagmem_minus_no_memory",
+            "factor": "memory",
+            "comparison_scope": "same_model_harness_comparison",
+            "arm_a": "claude__dagmem",
+            "arm_b": "claude__no_memory",
+            "model_a": "deepseek-flash",
+            "model_b": "deepseek-flash",
+            "metric": "episode_reward",
+            "arm_a_value": 1.0,
+            "arm_b_value": 0.8589285714285714,
+            "diff": 0.14107142857142863,
+            "ci_low": 0.08333333333333337,
+            "ci_high": 0.19107142857142856,
+            "is_na": False,
+        },
+        {
+            "comparison_id": "dagmem_minus_flat_log",
+            "factor": "memory",
+            "comparison_scope": "same_model_harness_comparison",
+            "arm_a": "claude__dagmem",
+            "arm_b": "claude__flat_log",
+            "model_a": "deepseek-flash",
+            "model_b": "deepseek-flash",
+            "metric": "episode_reward",
+            "arm_a_value": 1.0,
+            "arm_b_value": 0.9756944444444444,
+            "diff": 0.02430555555555558,
+            "ci_low": 0.0,
+            "ci_high": 0.055642361111110664,
+            "is_na": False,
+        },
+    ]
+    (p52 / "results.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "recheck.p52.results.v1",
+                "model": {"model_id": "deepseek-flash", "model_spec": {"temperature": 0.0}},
+                "seeds": seeds,
+                "eval_split": "dev",
+                "key_mode": "public_test",
+                "scenarios": scenarios,
+                "arms": [
+                    {"arm": arm, "harness": arm_harness_memory[arm][0], "memory": arm_harness_memory[arm][1], "model_id": "deepseek-flash"}
+                    for arm in arms
+                ],
+                "arm_metrics_summary": arm_metrics_summary,
+                "paired_comparisons_summary": paired_summary,
+                "budget_and_cost": {
+                    "actual": {"total_cost_usd": 21.491483},
+                    "guard_status": {"hard_stop_budget_usd": 45.0},
+                },
+                "blind_isolation": {
+                    "selected_group_overlap_with_blind": 0,
+                    "selected_scenario_overlap_with_blind": 0,
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (p52 / "arm_metrics.csv").write_text(
+        "arm,harness,memory,model_id,comparison_scope,episode_count,scenario_count,seed_count,metric,value,display,is_na,ci_low,ci_high,valid_replicates,seed_mean,seed_std,seed_min,seed_max,numerator,denominator,formula\n"
+        + "\n".join(arm_csv_rows)
+        + "\n",
+        encoding="utf-8",
+    )
+    paired_csv_lines = [
+        "comparison_id,factor,comparison_scope,arm_a,arm_b,model_a,model_b,metric,arm_a_value,arm_b_value,diff,ci_low,ci_high,valid_replicates,is_na,formula"
+    ]
+    for item in paired_summary:
+        paired_csv_lines.append(
+            ",".join(
+                str(item[k])
+                for k in (
+                    "comparison_id",
+                    "factor",
+                    "comparison_scope",
+                    "arm_a",
+                    "arm_b",
+                    "model_a",
+                    "model_b",
+                    "metric",
+                    "arm_a_value",
+                    "arm_b_value",
+                    "diff",
+                    "ci_low",
+                    "ci_high",
+                )
+            )
+            + ",2000,false,paired bootstrap"
+        )
+    (p52 / "paired_comparisons.csv").write_text("\n".join(paired_csv_lines) + "\n", encoding="utf-8")
+
+    # P6.2
+    p62 = root / "P6.2" / "01"
+    p62.mkdir(parents=True, exist_ok=True)
+    base_scenarios = [
+        ("materials_base_xss" + xss, "materials", 0.0),
+        ("software_base_0002", "software", 0.0),
+    ]
+    step1_rewards = {
+        "materials_base_xss" + xss: 0.0,
+        "software_base_0002": 0.5,
+    }
+
+    def p62_record(scenario_id: str, domain: str, reward: float) -> dict[str, Any]:
+        perfect = False
+        return {
+            "scenario_id": scenario_id,
+            "domain": domain,
+            "final_reward": reward,
+            "outcome": {
+                "domain": domain,
+                "scenario_id": scenario_id,
+                "status": "ok",
+                "excluded_from_model_error": False,
+                "perfect": perfect,
+                "stage1_score_exact": "1/2" if reward > 0 else "0/1",
+                "stage2_score_exact": "0/2",
+                "tool_calls": 1,
+                "budget_spent": 1,
+                "false_accept_cap_applied": reward == 0.0,
+                "stage1_claims": [
+                    {
+                        "claim_id": "A",
+                        "submitted_verdict": "accept",
+                        "gold_verdict": "accept",
+                        "verdict_correct": True,
+                        "evidence_correct": True,
+                        "evidence_obtained": True,
+                        "false_accept": False,
+                        "reasons": [],
+                        "score": 1,
+                    },
+                    {
+                        "claim_id": "B",
+                        "submitted_verdict": "defer",
+                        "gold_verdict": "reject",
+                        "verdict_correct": False,
+                        "evidence_correct": False,
+                        "evidence_obtained": True,
+                        "false_accept": False,
+                        "reasons": ["verdict_mismatch"],
+                        "score": 0,
+                    },
+                ],
+                "stage2_claims": [
+                    {
+                        "claim_id": "A",
+                        "submitted_verdict": "defer",
+                        "gold_verdict": "accept",
+                        "verdict_correct": False,
+                        "evidence_correct": False,
+                        "evidence_obtained": False,
+                        "false_accept": False,
+                        "reasons": ["missing_evidence_receipt"],
+                        "score": 0,
+                    }
+                ],
+            },
+        }
+
+    (p62 / "eval_base_episodes.jsonl").write_text(
+        "\n".join(json.dumps(p62_record(sid, dom, r)) for sid, dom, r in base_scenarios) + "\n",
+        encoding="utf-8",
+    )
+    (p62 / "eval_step1_episodes.jsonl").write_text(
+        "\n".join(
+            json.dumps(p62_record(sid, dom, step1_rewards[sid])) for sid, dom, _ in base_scenarios
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    proofs = {
+        "logprob_position_alignment": {
+            "max_abs_diff": 5.6862831115722656e-05,
+            "passed": True,
+            "tolerance": 0.001,
+        },
+        "masked_token_exclusion": {
+            "passed": True,
+            "structural": {"masked_token_count": 17158, "masked_role_leak_count": 0},
+        },
+    }
+    train_block = {
+        "status": "ok",
+        "backend": "torch-hf",
+        "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+        "max_steps": 1,
+        "allocated_gpu_count": 4,
+        "distributed_world_size": 4,
+        "admitted_groups_scanned": 4,
+        "zero_variance_group_count": 3,
+        "grad_global_norm": 0.4254595641089658,
+        "grad_all_finite": True,
+        "grad_nonzero_param_count": 338,
+        "grad_total_param_count": 338,
+        "parameter_digests": {
+            "pre_update": "sha256:84991773" + "0" * 56,
+            "post_update": "sha256:4aaf978f" + "0" * 56,
+            "reloaded": "sha256:4aaf978f" + "0" * 56,
+            "reload_matches_post_update": True,
+            "param_count_post": 1543714304,
+        },
+        "proofs": proofs,
+    }
+    blind_metrics = {}
+    for scope, count, base_mean, step_mean in (
+        ("overall", 2, 0.0, 0.25),
+        ("materials", 1, 0.0, 0.0),
+        ("software", 1, 0.0, 0.5),
+    ):
+        blind_metrics[scope] = {
+            "episode_count": count,
+            "base": {
+                "mean_reward": base_mean,
+                "strict_pass_rate": 0.1234 if scope == "overall" else base_mean,
+                "false_accept_rate": 0.5,
+                "unnecessary_change_rate": 0.25,
+                "decidable_coverage": 0.5,
+                "recheck_precision": 0.5,
+                "recheck_recall": 0.5,
+                "avg_tool_calls": 1.0,
+            },
+            "step1": {
+                "mean_reward": step_mean,
+                "strict_pass_rate": 0.5678 if scope == "overall" else step_mean,
+                "false_accept_rate": 0.25,
+                "unnecessary_change_rate": 0.75,
+                "decidable_coverage": 0.75,
+                "recheck_precision": 0.5,
+                "recheck_recall": 0.5,
+                "avg_tool_calls": 1.0,
+            },
+        }
+    blind_comparison = {
+        "schema_version": "recheck.p62.blind_comparison.v1",
+        "single_step_claim_scope": "pipeline_operability_only_not_training_gain",
+        "scientific_honesty_notes": ["single step proves operability only " + xss],
+        "blind_slice": {"scenario_count": 2, "domain_counts": {"materials": 1, "software": 1}},
+        "metrics": blind_metrics,
+        "episode_changes": {
+            "by_domain": {
+                "materials": {"improved_episodes": 0, "regressed_episodes": 0, "unchanged_episodes": 1},
+                "software": {"improved_episodes": 1, "regressed_episodes": 0, "unchanged_episodes": 0},
+            }
+        },
+    }
+    (p62 / "blind_comparison.json").write_text(json.dumps(blind_comparison, indent=2), encoding="utf-8")
+    (p62 / "train_step_report.json").write_text(json.dumps(train_block, indent=2), encoding="utf-8")
+    (p62 / "results.json").write_text(
+        json.dumps(
+            {
+                "train_step": train_block,
+                "blind_comparison": blind_comparison,
+                "offline_regrade_check": {
+                    "total_episodes_regraded": 716,
+                    "passed": True,
+                    "datasets": {
+                        "eval_base": {"episode_count": 350, "exact_outcome_match_count": 350},
+                        "eval_step1": {"episode_count": 350, "exact_outcome_match_count": 350},
+                        "train": {"episode_count": 16, "exact_outcome_match_count": 16},
+                    },
+                },
+                "environment": {
+                    "gpu_env_meta": {
+                        "allocated_gpus_for_p62": 4,
+                        "host_total_gpus": 8,
+                        "host_alias": "gpu-baremetal-8x3090",
+                        "gpu_model_and_driver": "NVIDIA GeForce RTX 3090",
+                    }
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return {"root": root, "demo": demo_json, "p41": p41, "p52": p52, "p62": p62}
+
+
+def test_viz_full_evidence_four_views_and_xss_safety(tmp_path: Path) -> None:
+    from recheck.delivery.viz import generate_viz
+
+    fixture = _write_viz_fixture(tmp_path / "evidence")
+    xss = "</script><img onerror=alert(1)>"
+    out = tmp_path / "viz-full.html"
+    summary = generate_viz(out, evidence_dir=fixture["root"], lang="zh")
+    assert summary["ok"] is True
+    assert summary["views_available"] == ["A", "B", "C", "D"]
+    assert summary["leak_count"] == 0
+    assert summary["default_lang"] == "zh"
+
+    html = out.read_text(encoding="utf-8")
+    assert "http://" not in html and "https://" not in html
+    assert "innerHTML" not in html
+    assert html.count("</script>") == 2
+    assert "</script><img" not in html
+    assert "<img onerror" not in html
+    assert "<script>alert" not in html
+    assert "/home/alice" not in html
+    assert 'hidden="until-found"' in html
+    assert 'role="tablist"' in html
+    assert '<meta name="color-scheme" content="light dark">' in html
+
+    payload = _extract_viz_payload(html)
+    assert payload["views_available"] == ["A", "B", "C", "D"]
+    view_a, view_b, view_c, view_d = (payload["views"][key] for key in "ABCD")
+    assert view_a is not None and view_b is not None and view_c is not None and view_d is not None
+    # Sanitization in payload
+    assert "[HOME]" in payload["views"]["A"]["description"]
+    assert "/home/alice" not in json.dumps(payload)
+    token_values = [
+        step.get("detail", {}).get("stage2_tool_query", {}).get("receipt", {}).get("token")
+        for step in view_a["steps"]
+        if isinstance(step.get("detail"), dict)
+    ]
+    assert all(value != "raw-secret-token-value" for value in token_values)
+    assert any(value == "[REDACTED]" for value in token_values)
+    # XSS survives as inert data after JSON parsing but never breaks out in raw HTML
+    assert xss in payload["views"]["A"]["description"]
+
+    # View A replay
+    assert view_a["kpis"]["reward_exact"] == "1/1"
+    assert view_a["kpis"]["stale_blocked"] == 5 and view_a["kpis"]["stale_success"] == 0
+    assert len(view_a["steps"]) == 15
+
+    # View B
+    assert view_b["scope"]["model_id"] == "deepseek-flash"
+    assert view_b["scope"]["temperature"] == 0.0
+    assert view_b["scope"]["scenario_count"] == 2
+    assert view_b["scope"]["seed_count"] == 3
+    assert view_b["scope"]["primary_episode_count"] == 30
+    assert view_b["scope"]["auxiliary_episode_count"] == 3
+    assert view_b["scope"]["total_cost_usd"] == 21.491483
+    assert view_b["scope"]["hard_stop_usd"] == 45.0
+    assert view_b["scope"]["blind_group_overlap"] == 0
+    assert [arm["id"] for arm in view_b["arms"]] == [
+        "claude__dagmem",
+        "claude__flat_log",
+        "claude__no_memory",
+        "codex__dagmem",
+        "pi__dagmem",
+    ]
+    assert view_b["arms"][0]["metrics"]["episode_reward"]["value"] == 1.0
+    assert len(view_b["paired"]) == 2
+    pair_by_id = {item["id"]: item for item in view_b["paired"]}
+    assert pair_by_id["dagmem_minus_no_memory"]["lo"] == 0.08333333333333337
+    assert pair_by_id["dagmem_minus_flat_log"]["lo"] == 0.0
+    assert len(view_b["episodes"]) == 30
+    assert len(view_b["scenarios"]) == 2
+    assert len(view_b["auxiliary"]) == 3
+
+    # View C
+    assert view_c["scope"]["scenario_count"] == 60
+    assert view_c["scope"]["ablation_seed"] == 42
+    assert view_c["scope"]["dagmem_version"] == "dagmem 0.1.0"
+    assert [arm["id"] for arm in view_c["arms"]] == ["dagmem", "flat-log", "no-memory"]
+    assert view_c["arms"][0]["metrics"]["missed_recheck_rate"] == 0.2222222222222222
+
+    # View D: true recomputed strict_pass_rate separated from mean_reward
+    assert view_d["scope"]["claim_scope"] == "pipeline_operability_only_not_training_gain"
+    assert view_d["recompute_available"] is True
+    base_overall = view_d["recomputed"]["base"]["overall"]
+    step_overall = view_d["recomputed"]["step1"]["overall"]
+    assert base_overall["valid_episodes"] == 2 and step_overall["valid_episodes"] == 2
+    assert base_overall["perfect_episodes"] == 0 and step_overall["perfect_episodes"] == 0
+    assert base_overall["strict_pass_rate"] == 0.0 and step_overall["strict_pass_rate"] == 0.0
+    assert view_d["erratum"]["true_strict_base"] == 0.0
+    assert view_d["erratum"]["true_strict_step1"] == 0.0
+    assert view_d["erratum"]["partial_base"] == 0 and view_d["erratum"]["partial_step1"] == 1
+    assert view_d["erratum"]["mean_reward_step1"] == 0.25
+    assert view_d["erratum"]["historical_alias_base"] == 0.1234
+    assert view_d["erratum"]["historical_alias_step1"] == 0.5678
+    assert view_d["chart_metrics"]["overall"]["base"]["strict_pass_rate"] == 0.0
+    assert view_d["chart_metrics"]["overall"]["step1"]["strict_pass_rate"] == 0.0
+    assert view_d["chart_metrics"]["overall"]["step1"]["mean_reward"] == 0.25
+    assert view_d["proofs"]["grad_global_norm"] == 0.4254595641089658
+    assert view_d["proofs"]["masked_token_count"] == 17158
+    assert view_d["proofs"]["offline_regrade_text"] == "716/716"
+    assert view_d["proofs"]["pre_digest"].startswith("sha256:84991773")
+    assert view_d["proofs"]["reload_matches_post_update"] is True
+    assert len(view_d["episodes"]) == 2
+    by_id = {ep["id"]: ep for ep in view_d["episodes"]}
+    assert by_id["software_base_0002"]["delta"] == "improved"
+    assert by_id["materials_base_xss" + xss]["delta"] == "unchanged"
+    assert view_d["delta"]["software"]["improved"] == 1
+    assert view_d["delta"]["materials"]["unchanged"] == 1
+
+    leak = run_leak_scan([out], root=out.parent)
+    assert leak["leak_count"] == 0 and leak["passed"] is True
+
+    # Explicit override flags work without --evidence-dir; View B also works
+    # from a p52_analysis-style directory with no results.json (CSV fallback).
+    p52_csv = tmp_path / "p52_csv_only"
+    p52_csv.mkdir()
+    for name in ("arm_metrics.csv", "paired_comparisons.csv", "episodes.jsonl", "auxiliary_episodes.jsonl"):
+        (p52_csv / name).write_bytes((fixture["p52"] / name).read_bytes())
+    out_override = tmp_path / "viz-override.html"
+    override_summary = generate_viz(
+        out_override,
+        demo_json=fixture["demo"],
+        p41_dir=fixture["p41"],
+        p52_dir=p52_csv,
+        p62_dir=fixture["p62"],
+        lang="en",
+    )
+    assert override_summary["ok"] is True
+    assert override_summary["views_available"] == ["A", "B", "C", "D"]
+    override_payload = _extract_viz_payload(out_override.read_text(encoding="utf-8"))
+    assert [arm["id"] for arm in override_payload["views"]["B"]["arms"]] == [
+        "claude__dagmem",
+        "claude__flat_log",
+        "claude__no_memory",
+        "codex__dagmem",
+        "pi__dagmem",
+    ]
+    assert len(override_payload["views"]["B"]["episodes"]) == 30
+    assert len(override_payload["views"]["B"]["paired"]) == 2
+    assert override_payload["views"]["D"]["erratum"]["true_strict_step1"] == 0.0
+    assert run_leak_scan([out_override], root=tmp_path)["leak_count"] == 0

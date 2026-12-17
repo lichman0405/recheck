@@ -10,7 +10,7 @@ layers, the source tree, and the 14 normative `docs/*_V1.md` specifications.
 ```text
 +-----------------------------------------------------------------------------------+
 |                           DELIVERY & REPRODUCIBILITY                              |
-|  recheck.delivery.repro_demo | recheck.delivery.package | leak scan | examples/    |
+|  recheck.delivery.repro_demo | recheck.delivery.viz | package | leak scan | examples/ |
 +-----------------------------------------------------------------------------------+
                                     ^
 +-----------------------------------------------------------------------------------+
@@ -71,6 +71,15 @@ Data flows upward: every higher layer consumes immutable protocol models and
 ledger/graph primitives; lower layers never import optional integrations or
 upper-layer experiment code.
 
+The delivery layer also provides `recheck.delivery.viz` (`recheck viz` /
+`python -m recheck.delivery.viz`): a pure-standard-library + core-`recheck`
+renderer that reads the sanitized P7.1 example and optional P5.2 / P4.1 / P6.2
+artifacts read-only and emits one self-contained offline HTML file (inline CSS,
+inline SVG, inline JavaScript, sanitized script-escaped JSON, zero external
+URLs). View D recomputes true P6.2 `strict_pass_rate` from `outcome.perfect`
+through `_recompute_p62_episode_pass_stats` rather than the historical aliased
+field, and generation fails closed if the output leak scan is non-zero.
+
 ## 2. Core Design Invariants
 
 1. **Stage isolation and sealing.** Stage 1 exposes only `Stage1View`. Stage 2
@@ -112,7 +121,7 @@ upper-layer experiment code.
 ```text
 src/
 ├── recheck/
-│   ├── cli.py                      # `recheck` CLI: doctor, schema export, validate, demo, control
+│   ├── cli.py                      # `recheck` CLI: doctor, schema export, validate, demo, viz, control
 │   ├── doctor.py                   # offline environment/pin diagnostics
 │   ├── pins.py                     # pinned upstream repo SHAs
 │   ├── verifiers_lock.py           # locked Verifiers wheel metadata/verification
@@ -135,7 +144,7 @@ src/
 │   ├── runners/                    # materials_runtime.py, offline.py
 │   ├── training/                   # lock.py, admission.py, lineage.py, p61_audit.py, rl_loop.py,
 │   │   └── configs/prime_rl_recheck_v1.toml
-│   ├── delivery/                   # repro_demo.py, package.py, sanitize.py
+│   ├── delivery/                   # repro_demo.py, viz.py, package.py, sanitize.py
 │   └── docs (repository docs/)     # 14 normative *_V1.md specs (see index below)
 ├── recheck_materials/              # Verifiers native plugin package (RecheckMaterialsEnv/Taskset)
 examples/                           # runnable core-only offline scripts
@@ -161,4 +170,4 @@ Read these normative contracts when you need the exact rules or data schemas.
 | 11 | [EXPERIMENTS_V1.md](EXPERIMENTS_V1.md) | You are running real-model experiment sweeps, budget guards, paired bootstrap analysis, or offline recomputation. |
 | 12 | [TRAINING_ADMISSION_V1.md](TRAINING_ADMISSION_V1.md) | You are validating the training stack lock, group admission/quarantine, data lineage, or release gates. |
 | 13 | [TRAINING_RL_LOOP_V1.md](TRAINING_RL_LOOP_V1.md) | You are running the P6.2 train-step/eval-blind loop, alignment/mask proofs, checkpoint reload, or interpreting P6.2 metrics. |
-| 14 | [DELIVERY_V1.md](DELIVERY_V1.md) | You are reproducing the P7.1 demo, building the delivery package, or running leak scans. |
+| 14 | [DELIVERY_V1.md](DELIVERY_V1.md) | You are reproducing the P7.1 demo, rendering the offline interactive `recheck viz` report, building the delivery package, or running leak scans. |

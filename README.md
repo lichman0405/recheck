@@ -64,6 +64,9 @@ uv run --offline python -m recheck.delivery.repro_demo --out-dir "${TMPDIR:-/tmp
 # 4. Same walkthrough through the `recheck` CLI entry point
 uv run --offline recheck demo --out-dir "${TMPDIR:-/tmp}/recheck-p71-demo-cli"
 
+# 4b. Standalone offline interactive HTML report (single file, zero external URLs)
+uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
+
 # 5. Full core offline test suite (expects 0 failed and 0 skipped)
 uv run --offline pytest -m "not verifiers and not dagmem and not sure" -ra
 ```
@@ -79,6 +82,10 @@ Expected results:
   `sanitized_example.json` and `repro_summary.json` into the given `--out-dir`.
   The same `--out-dir` may be reused; deterministic canonical digests are
   identical across repeated runs.
+- `recheck viz --out PATH` exits `0` and writes one self-contained offline HTML
+  file (zero external scripts, stylesheets, fonts or network URLs) whose stdout
+  summary reports `"leak_count": 0`; repeated runs with the same inputs are
+  byte-identical.
 - The core pytest command exits `0` with `0 failed` and `0 skipped`; optional
   integration tests marked `verifiers`, `dagmem` or `sure` are deselected
   (never skipped or silently passed).
@@ -141,6 +148,61 @@ uv run --offline python -m recheck.delivery.package leak-scan \
   --scan-dir <directory> --out <directory>/leak_scan.json
 ```
 
+### Interactive Experiment Visualizer (`recheck viz`)
+
+`recheck viz` (also `python -m recheck.delivery.viz`) generates a single-file,
+fully offline interactive HTML report with four linked views:
+
+- **View A — Single-episode replay:** a 15-step timeline player over the
+  sanitized Stage-1 → seal → Stage-2 revocation → gateway query → grading →
+  control-plane pause / rejected paused inject / resume / realtime inject /
+  read-only review / takeover handoff / stale-write rejection / fork trace,
+  with a live inline-SVG dependency and revision diagram plus control/ledger
+  state and a sanitized JSON inspector.
+- **View B — P5.2 five-arm real-model attribution:** scope/cost banner
+  (`deepseek-flash`, temperature `0.0`, 12 scenarios × 3 seeds = 180 primary +
+  3 auxiliary episodes, `$21.49 / $45.00` hard cap, zero blind overlap),
+  interactive SVG bar chart with 95% CI whiskers, paired cluster-bootstrap 95%
+  CI forest plot (`Excludes 0` vs `Crosses 0 — inconclusive`), a 12 × 5
+  heatmap (3-seed mean reward and perfect counts), a per-cell episode trace
+  drill-down for all seeds, and the auxiliary intervention table.
+- **View C — P4.1 memory ablation:** deterministic scripted-harness comparison
+  of real Rust `dagmem 0.1.0` vs `flat-log` vs `no-memory` over 60 scenarios
+  (multi-metric chart and complete summary table).
+- **View D — P6.2 single-step RL loop and 350-scenario blind re-evaluation:**
+  scientific honesty banner (`pipeline_operability_only_not_training_gain`),
+  `L14` erratum showing the true recomputed `strict_pass_rate` (`outcome.perfect`,
+  `0/350 -> 0/350`) separately from `mean_reward` (`0.0081 -> 0.1442`),
+  training-step proofs, SVG pre/post comparison charts, episode delta
+  breakdown, and an interactive 350-episode explorer with side-by-side
+  `base` vs `step_1` claim verdicts.
+
+```bash
+# Standalone (View A always works: embedded offline demo; B-D show honest empty states)
+uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
+
+# Full four-view report from auto-discovered evidence directories
+uv run --offline recheck viz --evidence-dir <workspace>/evidence \
+  --out "${TMPDIR:-/tmp}/recheck-viz-full.html" --lang zh
+
+# Custom colleague experiment / analysis output directories
+uv run --offline recheck viz --out report.html \
+  --p52-dir <experiments-or-p52-analysis-dir> \
+  --p62-dir <training.rl_loop-out-dir> --p41-dir <p41-evidence-dir> \
+  --demo-json path/to/sanitized_example.json --lang en --title "My Report"
+```
+
+Flags: `--out PATH` (required), `--evidence-dir DIR`, `--demo-json PATH`,
+`--p41-dir DIR`, `--p52-dir DIR`, `--p62-dir DIR`, `--lang {en,zh}`
+(default `en`), `--title TEXT`. The HTML includes a live `EN / ZH` language switcher,
+an `Auto / Light / Dark` theme toggle (`color-scheme` aware with
+`prefers-color-scheme` fallback), keyboard-accessible tabs
+(`ArrowLeft`/`ArrowRight`/`Home`/`End`, `hidden="until-found"` panels with
+`beforematch` sync), responsive scrollable tables, inline SVG charts, and
+zero-XSS DOM construction (no `innerHTML`). The embedded JSON payload is
+sanitized and script-escaped (`<`, `</`, `U+2028`/`U+2029`); generation fails
+closed if the leak scan is non-zero.
+
 
 ## Documentation & Examples
 
@@ -155,7 +217,7 @@ uv run --offline python -m recheck.delivery.package leak-scan \
 | [examples/01_custom_materials_scenario.py](examples/01_custom_materials_scenario.py) | Build and grade a custom two-stage materials scenario (mixed MPa/kPa units, seal, gateway, grader) |
 | [examples/02_evaluate_custom_solver.py](examples/02_evaluate_custom_solver.py) | Plug two custom solvers into a frozen-pool slice; shows true `strict_pass_rate` vs `mean_reward` |
 | [examples/03_ledger_graph_and_handoff.py](examples/03_ledger_graph_and_handoff.py) | Ledger budget/idempotency/view rebuild, dependency graph replay, control handoff and fork |
-| [docs/DELIVERY_V1.md](docs/DELIVERY_V1.md) | P7.1 delivery demo/package/leak-scan contract |
+| [docs/DELIVERY_V1.md](docs/DELIVERY_V1.md) | P7.1 delivery demo/viz/package/leak-scan contract |
 
 Run an example from a clean offline checkout:
 

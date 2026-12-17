@@ -80,7 +80,46 @@ recheck demo --out-dir DIR
 
 Exit code `0` when `ok` is true, otherwise `1`.
 
-### 1.6 `recheck control`
+### 1.6 `recheck viz`
+
+Generates a single-file, fully offline interactive HTML experiment report
+(`python -m recheck.delivery.viz` is equivalent). With no evidence directory,
+View A always works by running the offline demo in a temporary directory;
+Views B–D render honest empty-state cards showing the exact CLI command to use.
+
+```bash
+recheck viz --out PATH [--evidence-dir DIR] [--demo-json PATH]
+            [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR]
+            [--lang {en,zh}] [--title TEXT]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--out PATH` | Required output path for the standalone HTML report. |
+| `--evidence-dir DIR` | Root evidence directory; auto-discovers `P7.1/02/sanitized_example.json` (or `P7.1/01`), `P5.2/02`, `P4.1/02` and `P6.2/01`. |
+| `--demo-json PATH` | Explicit `sanitized_example.json` for View A (overrides auto-discovery; if absent, `run_repro_demo` runs in a temporary directory). |
+| `--p41-dir DIR` | Override the P4.1 directory containing `results.json`. |
+| `--p52-dir DIR` | Override the P5.2 directory (`results.json`, `arm_metrics.csv`, `paired_comparisons.csv`, `episodes.jsonl`, `auxiliary_episodes.jsonl`; works with any custom `experiments.runner` / `p52_analysis` output directory). |
+| `--p62-dir DIR` | Override the P6.2 directory (`results.json`, `blind_comparison.json`, `train_step_report.json`, `eval_base_episodes.jsonl`, `eval_step1_episodes.jsonl`; works with any custom `training.rl_loop` output directory). |
+| `--lang {en,zh}` | Initial display language (default `en`); the HTML page also has a live language switcher. |
+| `--title TEXT` | Custom HTML `<title>` and header title. |
+
+The embedded JSON payload is sanitized with `sanitize_obj` and script-escaped
+(`</`, `<`, `U+2028`, `U+2029`) so script-tag breakout is impossible; all DOM
+nodes are built with `createElement`/`textContent` (no `innerHTML`), and the
+HTML has zero external scripts, stylesheets, fonts or URLs. The generated file
+is leak-scanned with `run_leak_scan` and generation fails closed (exit `1`) if
+`leak_count != 0`. Output is deterministic (byte-identical for identical
+inputs). Prints a compact sanitized JSON summary (`ok`, `views_available`,
+`sha256`, `size_bytes`, `leak_count`, `default_lang`; never the raw output
+path). View D always recomputes the true P6.2 `strict_pass_rate` from
+`outcome.perfect` via `_recompute_p62_episode_pass_stats` (`0/350 -> 0/350`) and
+never uses the historical aliased field.
+
+Exit codes: `0` HTML written and leak scan passed; `1` leak scan failed or
+generation error (sanitized JSON error printed); `2` invalid CLI arguments.
+
+### 1.7 `recheck control`
 
 Takeover control plane backed by the SQLite WAL `Ledger` + `ObjectStore`.
 Every subcommand requires the common scope flags
@@ -134,7 +173,17 @@ python -m recheck.delivery.repro_demo --out-dir DIR
 Same four core flows as `recheck demo`. Prints the public JSON result and exits
 `0` on `ok`, otherwise `1`.
 
-### 2.2 `python -m recheck.delivery.package`
+### 2.2 `python -m recheck.delivery.viz`
+
+```bash
+python -m recheck.delivery.viz --out PATH [--evidence-dir DIR] [--demo-json PATH] \
+  [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR] [--lang {en,zh}] [--title TEXT]
+```
+
+Equivalent to `recheck viz`: same flags, guarantees, compact JSON summary and
+exit codes. Importable helper: `from recheck.delivery import generate_viz`.
+
+### 2.3 `python -m recheck.delivery.package`
 
 Builds the P7.1 delivery artifact set or runs a standalone leak scan.
 
@@ -156,7 +205,7 @@ python -m recheck.delivery.package leak-scan \
 If `--out-dir` is passed without a subcommand, `package` is assumed. Exit code
 `0` when packaging succeeds / leak scan passes (`leak_count == 0`), otherwise `1`.
 
-### 2.3 `python -m recheck.eval.frozen_suite`
+### 2.4 `python -m recheck.eval.frozen_suite`
 
 Runs the P5.1 frozen dual-domain evaluation suite and writes
 `frozen_manifest.json`, `split_summary.json`, `anticheat_results.json`,
@@ -177,7 +226,7 @@ No key bytes are accepted on the CLI. Exit codes: `0` success; `2` a
 `ProtocolError` (for example `RECHECK_E_MISSING_FORMAL_SPLIT_KEY` when the
 formal key env var/file is absent; never falls back to the test key).
 
-### 2.4 `python -m recheck.harness.capabilities`
+### 2.5 `python -m recheck.harness.capabilities`
 
 Preflights the real `claude`, `codex` and `pi` CLIs and reports capabilities,
 redacted endpoints, auth status and fail-closed error codes.
@@ -189,7 +238,7 @@ python -m recheck.harness.capabilities [--json]
 Exit codes: `0` all harnesses OK (`all_ok` true); `1` at least one harness
 blocked (prints `BLOCKED <error_code>` or JSON `errors`/`harnesses`).
 
-### 2.5 `python -m recheck.experiments.runner`
+### 2.6 `python -m recheck.experiments.runner`
 
 Runs the P5.2 real-model two-stage experiment sweep with hard budget guard and
 paired analysis.
@@ -223,7 +272,7 @@ Live runs require authenticated `claude`/`codex`/`pi` CLIs and a model
 endpoint; dagmem arms require `RECHECK_DAGMEM_BIN` matching the pinned SHA-256
 and version `0.1.0`.
 
-### 2.6 `python -m recheck.experiments.p52_analysis`
+### 2.7 `python -m recheck.experiments.p52_analysis`
 
 Recomputes P5.2 arm metrics, paired cluster-bootstrap confidence intervals and
 all 10 deterministic tables offline from immutable episode files.
@@ -239,7 +288,7 @@ python -m recheck.experiments.p52_analysis --recompute \
 documented flag for deterministic recomputation from immutable episodes.
 Exit code `0`.
 
-### 2.7 `python -m recheck.runners.offline`
+### 2.8 `python -m recheck.runners.offline`
 
 Cold-start offline rescoring of a Verifiers Trace export (no `verifiers`
 runtime, MCP server or network needed or imported).
@@ -252,7 +301,7 @@ python -m recheck.runners.offline \
 Exit code `0`; prints a JSON summary with `total`, `scorable`, `unscorable`,
 `rescoring_errors` and `verifiers_imported`.
 
-### 2.8 `python -m recheck.training.p61_audit`
+### 2.9 `python -m recheck.training.p61_audit`
 
 Runs the P6.1 audit suite: training lock/config validation, admission suite and
 lineage revocation propagation. With `--out-dir`, writes the audit artifacts.
@@ -265,7 +314,7 @@ Prints a JSON summary (`all_gates_passed`, `admission_passed`,
 `admitted_groups`, `rejected_groups`, `lineage_passed`). Exit code `0` when
 all gates pass, otherwise `1`.
 
-### 2.9 `python -m recheck.training.rl_loop`
+### 2.10 `python -m recheck.training.rl_loop`
 
 P6.2 real single-step RL training loop and deterministic greedy blind
 re-evaluation. GPU imports are lazy; `--backend mock` runs the full CLI path
@@ -333,6 +382,7 @@ on success; `SystemExit`/non-zero on incompatible arguments or runtime error.
 | `recheck doctor` | `ok` / `ok_isolated` | pinned repo mismatch | argparse error |
 | `recheck validate` | valid model | file/JSON/validation error | argparse error |
 | `recheck demo` / `repro_demo` | `ok` | demo failed | argparse error |
+| `recheck viz` / `delivery.viz` | HTML written, `leak_count == 0` | leak scan failed / generation error | argparse error |
 | `recheck control ...` | applied / inspect OK | receipt status not `applied` | `ProtocolError` / OS / value / JSON error |
 | `delivery.package package` | packaged | leak scan failed / ok false | argparse error |
 | `delivery.package leak-scan` | `leak_count == 0` | hits found | argparse error |

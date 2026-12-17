@@ -54,6 +54,9 @@ uv run --offline pytest -m "not verifiers and not dagmem and not sure" -ra
 uv run --offline python examples/01_custom_materials_scenario.py --json
 uv run --offline python examples/02_evaluate_custom_solver.py --json
 uv run --offline python examples/03_ledger_graph_and_handoff.py --json
+
+# 7. 生成单文件离线交互式实验可视化报告（零外部资源）
+uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
 ```
 
 预期结果：
@@ -62,6 +65,7 @@ uv run --offline python examples/03_ledger_graph_and_handoff.py --json
 - `recheck doctor --json` 退出码 `0`：当可选的兄弟仓库（`verifiers`、`SURE`、`dagmem`）不存在时报告 `"overall_status": "ok_isolated"`，并给出 `"network_calls_made": 0`；它从不调用云服务。
 - 两个演示命令均退出码 `0`，在指定 `--out-dir` 中生成确定性的 `sanitized_example.json` 与 `repro_summary.json`；同一 `--out-dir` 可重复使用，规范摘要（canonical digest）在重复运行间保持一致。
 - 核心 pytest 命令退出码 `0`，`0 failed`、`0 skipped`；标记为 `verifiers`、`dagmem`、`sure` 的可选集成测试会被明确取消选择（deselect），绝不会被静默跳过或伪装通过。
+- `recheck viz --out PATH` 退出码 `0`，写出单个自包含离线 HTML 文件（零外部脚本、样式、字体或网络 URL），标准输出摘要包含 `"leak_count": 0`；相同输入重复运行字节级完全一致。
 
 ### 离线演示覆盖的内容
 
@@ -71,6 +75,32 @@ uv run --offline python examples/03_ledger_graph_and_handoff.py --json
 2. **确定性事件回放**：全新的 SQLite WAL `Ledger` 初始化预算并记录两条回执，幂等重放第二条回执 25 次（不新增事件、返回同一回执），超预算请求被以 `RECHECK_E_BUDGET_EXCEEDED` 拒绝，随后验证 `online_state_view()` 与 `rebuild_state_view()` 在字节级和规范摘要上完全一致，关闭并重新打开账本后仍然一致。
 3. **证据修订与依赖复查**：多父节点菱形依赖图依次经历撤销、确认、再次撤销（更新的序号），演示归档节点传播与取消归档后的重新计算；所有历史游标都可通过 `query_at`/`query_at_digest` 逐字节回放；同一图事件写入账本后，经账本与 outbox 重放重建出完全一致的图。
 4. **多 harness 控制面交接**：在模拟的 Claude Code → Codex → Pi 流程中覆盖 `pause`、`inspect`、`inject`（暂停期间注入失败关闭；恢复后的实时注入生效且 epoch 不变并做 `message_id` 去重）、`review`（只读、拒绝写入、不抢占租约）、`takeover`（epoch +1、模式校验通过的 `Handoff`、经验证的工作区快照/差异、保留预算）、`resume`（严格身份预检：不匹配则拒绝，匹配则生效）以及 `fork`（隔离的 Pi 分支继承预算、重试次数与任务状态）。所有陈旧写入者动作均被 `RECHECK_E_EPOCH_STALE` 拒绝；陈旧写入成功数为 0；脱敏后的可移植交接包写入 `sanitized_example.json`。
+
+### 交互式实验可视化（`recheck viz`）
+
+`recheck viz`（也可通过 `python -m recheck.delivery.viz` 调用）生成单个完全离线的交互式 HTML 报告，包含四个联动视图：
+
+- **视图 A — 单题回放：** 覆盖 Stage-1 公开视图 → 提交与黄金集合 → 封存 → Stage-2 撤销 → 受控网关查询 → 第二阶段提交与评分 → 控制面暂停/暂停期注入拒绝/恢复/实时注入/只读审阅/接管 Claude→Codex 与交接包/陈旧写入拒绝/分叉 Pi 分支的 15 步时间线播放器，配动态内联 SVG 依赖与修订图、控制面/账本状态面板以及当前步骤的脱敏 JSON 检查器。
+- **视图 B — P5.2 五臂真实模型归因：** 范围与成本横幅（`deepseek-flash`、温度 `0.0`、12 情景 × 3 种子 = 180 条主实验 + 3 条辅助 episode、成本 `$21.49 / $45.00` 硬上限、0 盲测重叠）、带 95% CI 误差线的交互式 SVG 柱状图、配对聚类 bootstrap 95% CI 森林图（显式标注 `不包含 0` / `跨越 0 — 不显著`）、12 × 5 热力图（3 种子平均 reward 与 perfect 计数）、点击任意单元格展开全部种子的轨迹钻取，以及辅助干预 episode 表。
+- **视图 C — P4.1 记忆消融：** 确定性脚本化 harness 下真实 Rust `dagmem 0.1.0` 对比 `flat-log` 与 `no-memory` 的 60 情景多指标对比图与完整汇总表（非 LLM 学习结论）。
+- **视图 D — P6.2 单步 RL 闭环与 350 情景盲测重评：** 科学诚实横幅（`pipeline_operability_only_not_training_gain`）、`L14` 勘误卡片（按 `outcome.perfect` 重算的真实 `strict_pass_rate` `0/350 -> 0/350`，与 `mean_reward` `0.0081 -> 0.1442` 明确分离）、训练步证明、SVG 前后对比图、episode 变化分解，以及可筛选搜索的 350 条 episode 浏览器和 `base` 与 `step_1` 并排 claim 判定对照。
+
+```bash
+# 独立模式（视图 A 始终可用：自动运行离线演示；B–D 显示诚实的空状态卡片）
+uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
+
+# 自动发现证据目录，生成四视图完整报告
+uv run --offline recheck viz --evidence-dir <workspace>/evidence \
+  --out "${TMPDIR:-/tmp}/recheck-viz-full.html" --lang zh
+
+# 查看同事自定义实验 / 分析输出目录
+uv run --offline recheck viz --out report.html \
+  --p52-dir <experiments-or-p52-analysis-dir> \
+  --p62-dir <training.rl_loop-out-dir> --p41-dir <p41-evidence-dir> \
+  --demo-json path/to/sanitized_example.json --lang en --title "My Report"
+```
+
+参数：`--out PATH`（必需）、`--evidence-dir DIR`、`--demo-json PATH`、`--p41-dir DIR`、`--p52-dir DIR`、`--p62-dir DIR`、`--lang {en,zh}`（默认 `en`）、`--title TEXT`。页面内置实时 `EN / 中文` 切换、`自动 / 浅色 / 深色` 主题切换（支持 `color-scheme` 与 `prefers-color-scheme` 回退）、可键盘导航的标签页（`ArrowLeft`/`ArrowRight`/`Home`/`End`，非活动面板 `hidden="until-found"` 并通过 `beforematch` 同步）、响应式可滚动表格、内联 SVG 图表，以及零 XSS 的 DOM 构建（不使用 `innerHTML`）。内嵌 JSON 先脱敏再做脚本转义（`<`、`</`、`U+2028`/`U+2029`）；若泄漏扫描命中则失败关闭。
 
 ## 文档与示例导航
 
@@ -85,7 +115,7 @@ uv run --offline python examples/03_ledger_graph_and_handoff.py --json
 | [examples/01_custom_materials_scenario.py](examples/01_custom_materials_scenario.py) | 自定义两阶段材料场景（混合 MPa/kPa 单位、误差界、Stage-1 封存、Stage-2 修订、受控工具网关、Grader 评分） |
 | [examples/02_evaluate_custom_solver.py](examples/02_evaluate_custom_solver.py) | 在冻结数据池小切片上接入两个自定义求解器，展示 P5.1 指标与 `strict_pass_rate` / `mean_reward` 的区别 |
 | [examples/03_ledger_graph_and_handoff.py](examples/03_ledger_graph_and_handoff.py) | 账本预算与幂等回执、视图重建、依赖图历史回放、控制面交接与分叉 |
-| [docs/DELIVERY_V1.md](docs/DELIVERY_V1.md) | P7.1 交付演示/打包/泄漏扫描契约 |
+| [docs/DELIVERY_V1.md](docs/DELIVERY_V1.md) | P7.1 交付演示/可视化/打包/泄漏扫描契约 |
 
 ## 核心模块概览
 
@@ -102,7 +132,7 @@ uv run --offline python examples/03_ledger_graph_and_handoff.py --json
 | `recheck.eval` | 1,800 个情景（900 材料 + 900 软件，900 原子组）的双域冻结数据池、60/20/20 切分与防泄漏、独立软件参考 oracle、结构化指标与零分母 NA、异常记账、反作弊策略 | [docs/FROZEN_EVAL_V1.md](docs/FROZEN_EVAL_V1.md) |
 | `recheck.experiments` | 真实模型受控实验 runner、硬停止预算保护、配对聚类 bootstrap 归因分析与离线重算表 | [docs/EXPERIMENTS_V1.md](docs/EXPERIMENTS_V1.md) |
 | `recheck.training` | `prime-rl` + `verifiers` 栈锁定、整组准入与九类隔离原因、数据血缘与发布门禁、P6.2 单步 RL 闭环与盲测评估 CLI | [docs/TRAINING_ADMISSION_V1.md](docs/TRAINING_ADMISSION_V1.md)、[docs/TRAINING_RL_LOOP_V1.md](docs/TRAINING_RL_LOOP_V1.md) |
-| `recheck.delivery` | 干净目录离线演示、交付包生成（manifest/结果表/局限说明/泄漏扫描） | [docs/DELIVERY_V1.md](docs/DELIVERY_V1.md) |
+| `recheck.delivery` | 干净目录离线演示、单文件离线交互式可视化 `recheck viz`、交付包生成（manifest/结果表/局限说明/泄漏扫描） | [docs/DELIVERY_V1.md](docs/DELIVERY_V1.md) |
 
 ## 可选扩展（Verifiers / dagmem / SURE / GPU RL）
 
@@ -151,7 +181,7 @@ RECHECK_DAGMEM_BIN=<dagmem-binary> RECHECK_SURE_BIN=<sure-binary> \
 
 ### 其他重要边界
 
-- 所有公开证据使用 `public_test` 切分密钥；正式盲测密钥仅由评审方通过文件环境变量 `RECHECK_GRADER_SPLIT_KEY_FILE` 提供，缺失时抛出 `MISSING_FORMAL_SPLIT_KEY` 失败关闭，绝不回退到测试密钥。
+- 所有公开证据使用 `public_test` 切分密钥；正式盲测密钥仅由评审方通过文件环境变量 `RECHECK_GRADER_SPLIT_KEY_FILE` 提供，缺失时抛出 `RECHECK_E_MISSING_FORMAL_SPLIT_KEY` 失败关闭，绝不回退到测试密钥。
 - 可选产物（锁定 Verifiers wheel、dagmem 0.1.0、SURE 0.1.2）不随干净离线克隆提供，对应标记测试被核心命令取消选择，显式选中但缺失时失败而非跳过。
 - macOS 受限沙箱可能阻止回环 HTTP 绑定或访问特定临时目录；全栈集成证据在 `work-server`（Linux）采集，macOS 覆盖核心套件。
 - P4.1 记忆消融是确定性脚本化 harness 研究（60 个情景），其 missed-recheck 比例（dagmem `0.2222`、flat-log `0.6111`、no-memory `1.0`）验证投影正确性与受控记忆接口，不代表真实模型学习效果。

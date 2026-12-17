@@ -50,6 +50,9 @@ uv run --offline recheck demo --out-dir "${TMPDIR:-/tmp}/recheck-demo"
 uv run --offline python examples/01_custom_materials_scenario.py --json
 uv run --offline python examples/02_evaluate_custom_solver.py --json
 uv run --offline python examples/03_ledger_graph_and_handoff.py --json
+
+# Optional: standalone offline interactive HTML visualizer (View A demo)
+uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
 ```
 
 What to look at in the output directory:
@@ -389,7 +392,82 @@ torchrun --nproc_per_node=4 --standalone -m recheck.training.rl_loop eval-blind 
 The P6.2 single-step loop proves pipeline operability only; it does not
 establish a training gain. GPU training is never required for the core suite.
 
-## Scenario 7 — Troubleshooting
+## Scenario 7 — Interactive Experiment Visualizer (`recheck viz`)
+
+`recheck viz` (or `python -m recheck.delivery.viz`) builds one self-contained
+offline HTML file with four interactive views. The file has zero external
+scripts, stylesheets, fonts or network URLs; everything (HTML, CSS, inline SVG,
+JavaScript, sanitized JSON data) is embedded in the single output file.
+
+```bash
+# 1. Standalone: View A always works (runs the offline repro demo if needed);
+#    Views B–D show honest empty-state cards with the exact command to use.
+uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
+
+# 2. Full four-view report from auto-discovered evidence directories
+#    (P7.1/02, P5.2/02, P4.1/02, P6.2/01 under --evidence-dir)
+uv run --offline recheck viz --evidence-dir <workspace>/evidence \
+  --out "${TMPDIR:-/tmp}/recheck-viz-full.html" --lang zh
+
+# 3. Any colleague's custom experiment / analysis output directories
+uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
+  --p52-dir <experiments-or-p52-analysis-dir> \
+  --p62-dir <training.rl_loop-out-dir> \
+  --p41-dir <p41-evidence-dir> \
+  --demo-json path/to/sanitized_example.json \
+  --lang en --title "Custom Recheck Report"
+```
+
+Flag summary: `--out PATH` (required), `--evidence-dir DIR`, `--demo-json PATH`,
+`--p41-dir DIR`, `--p52-dir DIR`, `--p62-dir DIR`, `--lang {en,zh}` (default
+`en`), `--title TEXT`.
+
+What each view shows:
+
+- **View A — Single-episode replay:** KPI strip (`A accept -> defer [5, 9]`,
+  `B accept -> accept [8, 12] (v2)`, `C accept -> accept [6, 8] (v1)`,
+  `reward = 1/1`, `budget spent 1/2`, `stale writes blocked 5/5 (0 succeeded)`),
+  a 15-step timeline player (`Prev` / `Play` / `Pause` / `Next` / `Reset` plus
+  clickable step pills) with live inline-SVG materials dependency/revision and
+  control/ledger diagrams (harness, epoch, budget bar, pending rechecks, sealed
+  decisions, stale-write rejection log), and a collapsible sanitized JSON
+  inspector for the active step.
+- **View B — P5.2 attribution:** scope/cost banner, interactive 5-arm SVG bar
+  chart with metric selector and 95% CI whiskers, paired cluster-bootstrap 95%
+  CI forest plot with explicit `Excludes 0` / `Crosses 0 — inconclusive`
+  badges, 12 × 5 heatmap (3-seed mean reward and perfect counts), click-any-cell
+  episode trace drill-down for all seeds with per-claim Stage-1/Stage-2 verdict
+  badges, and the auxiliary intervention table.
+- **View C — P4.1 memory ablation:** deterministic scripted-harness banner,
+  multi-metric SVG comparison chart and full summary table for real Rust
+  `dagmem 0.1.0`, `flat-log` and `no-memory` over 60 scenarios.
+- **View D — P6.2 single-step RL:** scientific honesty banner
+  (`pipeline_operability_only_not_training_gain`), `L14` erratum table
+  contrasting the true recomputed `strict_pass_rate` (`0/350 -> 0/350`) with
+  partial-credit counts and `mean_reward`, training-step proof tiles, SVG
+  pre/post comparison charts for Overall/Materials/Software, SVG episode delta
+  breakdown, and a searchable/filterable 350-episode explorer with side-by-side
+  `base` vs `step_1` claim verdicts.
+
+Guarantees and tips:
+
+- The page has a live `EN / 中文` language switcher and an `Auto / Light / Dark`
+  theme toggle (`color-scheme` + `prefers-color-scheme` fallback).
+- Tabs are keyboard accessible (`ArrowLeft`, `ArrowRight`, `Home`, `End`);
+  inactive panels use `hidden="until-found"` and sync via `beforematch`. Tables
+  are responsive scroll regions with sticky headers.
+- The embedded payload is sanitized and script-escaped (`<`, `</`, `U+2028`,
+  `U+2029`); the HTML contains no `innerHTML` usage. Generation runs
+  `run_leak_scan` and fails closed if `leak_count != 0`.
+- stdout prints a compact sanitized JSON summary (`ok`, `views_available`,
+  `sha256`, `size_bytes`, `leak_count`, `default_lang`) — never the raw output
+  path. Repeated runs with identical inputs are byte-identical.
+- View D never reads the historical aliased P6.2 `strict_pass_rate` field as a
+  strict pass rate: it always recomputes `outcome.perfect` statistics from
+  `eval_base_episodes.jsonl` / `eval_step1_episodes.jsonl` via
+  `_recompute_p62_episode_pass_stats`.
+
+## Scenario 8 — Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
@@ -401,4 +479,6 @@ establish a training gain. GPU training is never required for the core suite.
 | `recheck doctor` reports `ok_isolated` and you expected `ok` | With no sibling repos present, `doctor` reports `ok_isolated` and exits `0`. `ok` requires all three siblings at their pinned commits. |
 | `harness.capabilities` returns `BLOCKED RECHECK_E_HARNESS_UNAVAILABLE` or `..._UNAUTHENTICATED` | The real `claude`/`codex`/`pi` CLI is missing or not logged in. Core offline flows and simulated harnesses do not need them. |
 | Leak scan reports hits in your docs or outputs | Replace raw paths/usernames/IPs/secrets with `[HOME]`, `[USER]`, `[TMP]`, `[REDACTED]`, `work-server`, `gpu-baremetal-8x3090`; never include formal keys or `.env` content. |
+| `recheck viz` shows "Not loaded in standalone mode" for view B/C/D | Expected in standalone mode: pass `--evidence-dir <workspace>/evidence` or the matching `--p52-dir` / `--p41-dir` / `--p62-dir` override. The card itself prints the exact command. |
+| `recheck viz` exits `1` with a leak scan error | A payload string contained a secret, raw path, username, hostname or IPv4 literal that was not redacted. Remove or sanitize the source artifact; generation fails closed and never writes an unsafe report. |
 | `pytest` shows skipped tests | The documented core command `pytest -m "not verifiers and not dagmem and not sure" -ra` must report `0 failed, 0 skipped`; skipped optional markers indicate an environment misconfiguration or stale marker usage — fail closed tests should fail if selected without artifacts. |
