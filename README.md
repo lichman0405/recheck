@@ -1,5 +1,7 @@
 # Recheck
 
+> **Language & Guides**: English (this file) | [Simplified Chinese (README.zh-CN.md)](README.zh-CN.md) | [User Guide](docs/USER_GUIDE.md) ([ZH](docs/USER_GUIDE.zh-CN.md)) | [Architecture](docs/ARCHITECTURE.md) ([ZH](docs/ARCHITECTURE.zh-CN.md)) | [CLI Reference](docs/CLI_REFERENCE.md) ([ZH](docs/CLI_REFERENCE.zh-CN.md)) | [Examples](examples/README.md)
+
 Recheck is a reproducible, evidence-revision agent benchmark and training
 environment. One evidence revision is the unit of study: given a task whose
 initial decisions depend on versioned evidence, the agent must discover which
@@ -137,6 +139,30 @@ run with:
 ```bash
 uv run --offline python -m recheck.delivery.package leak-scan \
   --scan-dir <directory> --out <directory>/leak_scan.json
+```
+
+
+## Documentation & Examples
+
+| Document | What it covers |
+|---|---|
+| [README.md](README.md) | English quickstart, capabilities, honesty boundaries |
+| [README.zh-CN.md](README.zh-CN.md) | Complete Simplified Chinese guide |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) ([ZH](docs/USER_GUIDE.zh-CN.md)) | Task-oriented scenarios: install, evaluate a policy, author scenarios, run experiments, control plane, optional integrations, troubleshooting |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ([ZH](docs/ARCHITECTURE.zh-CN.md)) | System layers, design invariants, source tree map, index of all 14 `docs/*_V1.md` specifications |
+| [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) ([ZH](docs/CLI_REFERENCE.zh-CN.md)) | Every CLI command/flag, module entry point, environment variable and exit code |
+| [examples/README.md](examples/README.md) | Runnable core-only offline examples and exact run commands |
+| [examples/01_custom_materials_scenario.py](examples/01_custom_materials_scenario.py) | Build and grade a custom two-stage materials scenario (mixed MPa/kPa units, seal, gateway, grader) |
+| [examples/02_evaluate_custom_solver.py](examples/02_evaluate_custom_solver.py) | Plug two custom solvers into a frozen-pool slice; shows true `strict_pass_rate` vs `mean_reward` |
+| [examples/03_ledger_graph_and_handoff.py](examples/03_ledger_graph_and_handoff.py) | Ledger budget/idempotency/view rebuild, dependency graph replay, control handoff and fork |
+| [docs/DELIVERY_V1.md](docs/DELIVERY_V1.md) | P7.1 delivery demo/package/leak-scan contract |
+
+Run an example from a clean offline checkout:
+
+```bash
+uv run --offline python examples/01_custom_materials_scenario.py --json
+uv run --offline python examples/02_evaluate_custom_solver.py --json
+uv run --offline python examples/03_ledger_graph_and_handoff.py --json
 ```
 
 ## Core Capabilities and Normative Contracts
@@ -327,6 +353,26 @@ uv run --offline pytest tests/test_p62_rl_loop.py -ra
 # torchrun --nproc_per_node=4 --standalone -m recheck.training.rl_loop eval-blind \
 #   --out-dir <dir> --backend torch --local-files-only --checkpoint base --gpu-count 4
 ```
+
+
+### P6.2 Metric Distinction (Post-P7.1 Erratum)
+
+The historical files under `evidence/P6.2/01/` (`results.json`,
+`blind_comparison.json`, `eval_base_report.json`, `eval_step1_report.json`) are
+preserved unmodified and predate a post-P7.1 fix. In those files the
+`strict_pass_rate` field was aliased to `episode_reward` (see `L14` in
+`limitations_and_known_issues.md`). Exact offline recomputation over all 700
+saved episodes in `evidence/P6.2/01/eval_base_episodes.jsonl` and
+`evidence/P6.2/01/eval_step1_episodes.jsonl` establishes:
+
+- True `outcome.perfect` `strict_pass_rate`: `0/350 -> 0/350` (`0.0 -> 0.0`).
+- Partial-credit (`final_reward > 0`) episodes: `19/350 -> 114/350`.
+- `mean_reward`: `0.0081 -> 0.1442` (`0.008095238095238096 -> 0.14416666666666667`).
+
+`recheck.training.rl_loop._p62_summary_metric_block` now computes
+`strict_pass_rate` strictly from `outcome.perfect`, and the P7.1 delivery
+results table reports the recomputed `strict_pass_rate` and nonzero-reward
+counts separately from the verbatim `mean_reward` values.
 
 ## Optional Integrations
 

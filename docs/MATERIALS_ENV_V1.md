@@ -350,7 +350,7 @@ every claim, every set, every score, every metric and every policy:
 
 ```sh
 uv run --offline python tests/materials_differential_runner.py \
-  --seed 20261216 --count 500 --output /tmp/materials_differential_500.json
+  --seed 20261216 --count 500 --output "${TMPDIR:-/tmp}/materials_differential_500.json"
 ```
 
 The test asserts zero mismatches across 500/500 scenarios, 500 gold stage

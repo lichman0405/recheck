@@ -242,6 +242,28 @@ LIMITATIONS: tuple[dict[str, str], ...] = (
             "reproduction on the same candidate SHA."
         ),
     },
+    {
+        "id": "L14",
+        "title": "Historical P6.2 strict_pass_rate field aliased mean_reward (post-P7.1 erratum)",
+        "detail": (
+            "Historical evidence under evidence/P6.2/01/ (results.json, blind_comparison.json and "
+            "eval_base_report.json / eval_step1_report.json) is preserved unmodified and was "
+            "produced by a bug in recheck.training.rl_loop._p62_summary_metric_block that populated "
+            "both strict_pass_rate and mean_reward from the episode_reward metric block. Those "
+            "historical strict_pass_rate fields therefore equal mean_reward and are NOT strict pass "
+            "rates. Exact offline recomputation over all 700 saved episodes in "
+            "evidence/P6.2/01/eval_base_episodes.jsonl and eval_step1_episodes.jsonl (350 valid "
+            "non-excluded episodes per checkpoint) shows the true outcome.perfect strict pass rate "
+            "is 0/350 -> 0/350 (0.0 -> 0.0 for both base and step1), while partial-credit episodes "
+            "(final_reward > 0) moved 19/350 -> 114/350 and mean_reward moved 0.008095 -> 0.144167 "
+            "(0.008095238095238096 -> 0.14416666666666667). The defect in "
+            "recheck.training.rl_loop._p62_summary_metric_block is fixed (strict_pass_rate is now "
+            "computed strictly from outcome.perfect, with regression tests), and "
+            "results_table.json / results_table.csv / results_table.md report the true recomputed "
+            "strict_pass_rate and nonzero-reward counts separately from the verbatim mean_reward "
+            "values in evidence/P6.2/01/results.json. No historical evidence directory was modified."
+        ),
+    },
 )
 
 # ---------------------------------------------------------------------------
@@ -419,6 +441,45 @@ class _ResultsBuilder:
                 "source_file": f"evidence/{rel_file}",
                 "source_key": source_key,
                 "derived": bool(derived),
+            }
+        )
+
+    def add_recomputed(
+        self,
+        attempt: str,
+        area: str,
+        metric: str,
+        file_name: str,
+        source_key: str,
+        value: Any,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """Record a scalar recomputed from an evidence file (never a JSON key)."""
+
+        rel_file = f"{attempt}/{file_name}"
+        task, attempt_no = attempt.split("/")
+        if value is None:
+            self.missing.append(
+                {
+                    "task": task,
+                    "attempt": attempt_no,
+                    "metric": metric,
+                    "source_file": f"evidence/{rel_file}",
+                    "source_key": source_key,
+                }
+            )
+            return
+        self.rows.append(
+            {
+                "task": task,
+                "attempt": attempt_no,
+                "area": area,
+                "metric": metric,
+                "value": value,
+                "source_file": f"evidence/{rel_file}",
+                "source_key": source_key,
+                "derived": True,
             }
         )
 
@@ -942,6 +1003,59 @@ def _add_p61_rows(b: _ResultsBuilder) -> None:
         b.add(att, "quarantine_reason_occurrences", f"quarantine_occurrences_{reason_code}", "results.json", f"admission.reason_occurrences.{reason_code}")
 
 
+def _recompute_p62_episode_pass_stats(episodes_jsonl: Path | str) -> dict[str, dict[str, Any]]:
+    """Recompute true strict pass and partial-credit statistics from saved episodes.
+
+    Reads a P6.2 exported episodes JSONL file read-only and computes, for
+    ``overall``, ``materials`` and ``software``:
+
+    * ``valid_episodes`` – episodes with ``outcome.status == "ok"`` and
+      ``not outcome.excluded_from_model_error``;
+    * ``perfect_episodes`` – valid episodes with ``outcome.perfect is True``;
+    * ``strict_pass_rate`` – ``perfect_episodes / valid_episodes`` (``None``
+      when there are no valid episodes);
+    * ``nonzero_reward_episodes`` – valid episodes with ``final_reward > 0``;
+    * ``nonzero_reward_rate`` – ``nonzero_reward_episodes / valid_episodes``;
+    * ``mean_reward`` – mean ``final_reward`` over valid episodes.
+
+    This is an offline read-only recomputation; it never modifies evidence.
+    """
+
+    path = Path(episodes_jsonl)
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "overall": [],
+        "materials": [],
+        "software": [],
+    }
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        record = json.loads(line)
+        outcome = record.get("outcome") or {}
+        if outcome.get("status") != "ok" or bool(outcome.get("excluded_from_model_error")):
+            continue
+        buckets["overall"].append(record)
+        domain = str(record.get("domain") or outcome.get("domain") or "")
+        if domain in buckets:
+            buckets[domain].append(record)
+    stats: dict[str, dict[str, Any]] = {}
+    for scope, records in buckets.items():
+        valid = len(records)
+        perfect = sum(1 for rec in records if bool((rec.get("outcome") or {}).get("perfect")))
+        nonzero = sum(1 for rec in records if float(rec.get("final_reward", 0.0)) > 0.0)
+        total_reward = sum(float(rec.get("final_reward", 0.0)) for rec in records)
+        stats[scope] = {
+            "valid_episodes": valid,
+            "perfect_episodes": perfect,
+            "strict_pass_rate": (perfect / valid) if valid > 0 else None,
+            "nonzero_reward_episodes": nonzero,
+            "nonzero_reward_rate": (nonzero / valid) if valid > 0 else None,
+            "mean_reward": (total_reward / valid) if valid > 0 else None,
+        }
+    return stats
+
+
 def _add_p62_rows(b: _ResultsBuilder) -> None:
     att = "P6.2/01"
     for metric, key in (
@@ -1020,8 +1134,6 @@ def _add_p62_rows(b: _ResultsBuilder) -> None:
         ("overall_base_mean_reward", "blind_comparison.metrics.overall.base.mean_reward"),
         ("overall_step1_mean_reward", "blind_comparison.metrics.overall.step1.mean_reward"),
         ("overall_delta_mean_reward", "blind_comparison.metrics.overall.delta.mean_reward"),
-        ("overall_base_strict_pass_rate", "blind_comparison.metrics.overall.base.strict_pass_rate"),
-        ("overall_step1_strict_pass_rate", "blind_comparison.metrics.overall.step1.strict_pass_rate"),
         ("overall_base_false_accept_rate", "blind_comparison.metrics.overall.base.false_accept_rate"),
         ("overall_step1_false_accept_rate", "blind_comparison.metrics.overall.step1.false_accept_rate"),
         ("overall_base_decidable_coverage", "blind_comparison.metrics.overall.base.decidable_coverage"),
@@ -1102,6 +1214,70 @@ def _add_p62_rows(b: _ResultsBuilder) -> None:
         rewards = group.get("rewards")
         if isinstance(rewards, list):
             b.add(att, "train_groups", f"train_group_{scenario}_rewards", "results.json", f"train_step.selected_groups.{index}.rewards", transform=lambda items: json.dumps(items))
+    # True strict pass rate and partial-credit counts are recomputed offline
+    # from the saved per-episode trajectories.  Historical results.json /
+    # blind_comparison.json aliased strict_pass_rate to mean_reward (see L14),
+    # so those fields are intentionally NOT used here.
+    episode_files = {
+        "base": b.evidence_dir / att / "eval_base_episodes.jsonl",
+        "step1": b.evidence_dir / att / "eval_step1_episodes.jsonl",
+    }
+    for checkpoint, path in episode_files.items():
+        file_name = path.name
+        if not path.is_file():
+            for scope, metric_stem in (
+                ("overall", "strict_pass_rate"),
+                ("overall", "perfect_episodes"),
+                ("overall", "nonzero_reward_episodes"),
+                ("materials", "strict_pass_rate"),
+                ("materials", "nonzero_reward_episodes"),
+                ("software", "strict_pass_rate"),
+                ("software", "nonzero_reward_episodes"),
+            ):
+                b.add_recomputed(
+                    att,
+                    "episode_recomputed_strict_pass",
+                    f"{scope}_{checkpoint}_{metric_stem}",
+                    file_name,
+                    (
+                        "recomputed_nonzero_reward_count"
+                        if metric_stem == "nonzero_reward_episodes"
+                        else "recomputed_outcome_perfect_rate"
+                        if metric_stem == "strict_pass_rate"
+                        else "recomputed_outcome_perfect_count"
+                    ),
+                    None,
+                )
+            continue
+        stats = _recompute_p62_episode_pass_stats(path)
+        overall = stats["overall"]
+        for scope in ("overall", "materials", "software"):
+            scope_stats = stats[scope]
+            b.add_recomputed(
+                att,
+                "episode_recomputed_strict_pass",
+                f"{scope}_{checkpoint}_strict_pass_rate",
+                file_name,
+                "recomputed_outcome_perfect_rate",
+                scope_stats["strict_pass_rate"],
+            )
+            b.add_recomputed(
+                att,
+                "episode_recomputed_strict_pass",
+                f"{scope}_{checkpoint}_nonzero_reward_episodes",
+                file_name,
+                "recomputed_nonzero_reward_count",
+                scope_stats["nonzero_reward_episodes"],
+            )
+            if scope == "overall":
+                b.add_recomputed(
+                    att,
+                    "episode_recomputed_strict_pass",
+                    f"overall_{checkpoint}_perfect_episodes",
+                    file_name,
+                    "recomputed_outcome_perfect_count",
+                    overall["perfect_episodes"],
+                )
     b.add(
         att,
         "scientific_honesty",

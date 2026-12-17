@@ -4509,9 +4509,51 @@ def select_eval_scenarios(
     return [context.scenarios_by_id[sid] for sid in ids], mode
 
 
-def _p62_summary_metric_block(metrics: Mapping[str, Any]) -> dict[str, Any]:
+def _strict_pass_rate_metric(
+    metrics: Mapping[str, Any],
+    outcomes: Sequence[EpisodeOutcome] | None,
+) -> dict[str, Any]:
+    """Compute the true outcome-level strict pass rate.
+
+    ``strict_pass_rate`` is the fraction of valid non-excluded episodes in
+    which every graded claim at both stages is perfect (``outcome.perfect``).
+    It is intentionally distinct from ``mean_reward`` (mean capped partial
+    credit).  When ``outcomes`` is not supplied (backward compatibility), the
+    perfect count is recovered from the P5.1 metrics as
+    ``valid_episode_count - model_error_count`` because ``model_error_count``
+    counts valid non-excluded episodes with ``perfect == False``.
+    """
+
+    if outcomes is not None:
+        valid = [
+            o for o in outcomes if o.status == "ok" and not o.excluded_from_model_error
+        ]
+        denominator = len(valid)
+        numerator = sum(1 for o in valid if o.perfect)
+    else:
+        denominator = int(metrics["valid_episode_count"]["numerator"])
+        model_err = int(metrics["model_error_count"]["numerator"])
+        numerator = max(0, denominator - model_err)
     return {
-        "strict_pass_rate": dict(metrics["episode_reward"]),
+        "name": "strict_pass_rate",
+        "value": (numerator / denominator) if denominator > 0 else None,
+        "status": "ok" if denominator > 0 else "NA",
+        "numerator": numerator,
+        "denominator": denominator,
+        "zero_denominator": denominator == 0,
+        "definition": (
+            "count(valid non-excluded episodes with status=='ok' and perfect==True) "
+            "/ valid non-excluded episodes"
+        ),
+    }
+
+
+def _p62_summary_metric_block(
+    metrics: Mapping[str, Any],
+    outcomes: Sequence[EpisodeOutcome] | None = None,
+) -> dict[str, Any]:
+    return {
+        "strict_pass_rate": _strict_pass_rate_metric(metrics, outcomes),
         "false_accept_rate": dict(metrics["false_accept_rate"]),
         "recheck_precision": dict(metrics["recheck_precision"]),
         "recheck_recall": dict(metrics["recheck_recall"]),
@@ -4662,9 +4704,13 @@ def _run_eval_blind_impl(
         "materials": compute_metrics(materials_outcomes),
         "software": compute_metrics(software_outcomes),
     }
-    overall_summary = _p62_summary_metric_block(overall_metrics)
+    overall_summary = _p62_summary_metric_block(overall_metrics, outcomes)
+    domain_outcomes = {
+        "materials": materials_outcomes,
+        "software": software_outcomes,
+    }
     domain_summaries = {
-        domain: _p62_summary_metric_block(block)
+        domain: _p62_summary_metric_block(block, domain_outcomes[domain])
         for domain, block in by_domain_p51.items()
     }
     report["metrics"] = {

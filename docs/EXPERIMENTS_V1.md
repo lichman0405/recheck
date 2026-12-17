@@ -80,6 +80,6 @@ third-party dependency.
 ## 5. CLI
 
 ```bash
-python -m recheck.experiments.runner --out-dir evidence/P5.2/01 --work-dir /tmp/p52-work --max-workers 6
-python -m recheck.experiments.runner --out-dir /tmp/dry --work-dir /tmp/dry-work --dry-run
+python -m recheck.experiments.runner --out-dir evidence/P5.2/01 --work-dir "${TMPDIR:-/tmp}/p52-work" --max-workers 6
+python -m recheck.experiments.runner --out-dir "${TMPDIR:-/tmp}/dry" --work-dir "${TMPDIR:-/tmp}/dry-work" --dry-run
 ```

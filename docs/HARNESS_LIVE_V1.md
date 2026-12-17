@@ -10,7 +10,7 @@ and the P1.1 ledger / P3.1 control plane without modifying them.
 
 | Module | Responsibility |
 |---|---|
-| `recheck.harness.redaction` | Strict secret/token/URL/IP/port/home/username redaction, endpoint sanitization, leak scanning |
+| `recheck.harness.redaction` | Strict secret/token/URL/IP/port/home-directory/username redaction, endpoint sanitization, leak scanning |
 | `recheck.harness.capabilities` | `RealHarnessRegistry`: real CLI version/auth/sanitized-endpoint/MCP/container/realtime/process-snapshot/scope preflight and `capability_matrix()` |
 | `recheck.harness.adapter` | `RealHarnessAdapter`, `RunningHarnessProcess`, `HarnessRunResult`: isolated real CLI execution, non-interactive flags, env scrubbing, stdin DEVNULL, control-driven termination, JSON/JSONL parsing, redacted traces |
 | `recheck.harness.gateway` | `GatewayIdentity`, `ControlEnforcedGateway`, `GatewayServer`: loopback HTTP controlled tool gateway writing P1.1 operations/receipts/evidence observations |
@@ -107,7 +107,7 @@ old lease, then kills the real process.
   operations, receipts unchanged);
 - budget exhaustion yields `RECHECK_E_BUDGET_EXCEEDED`; stage-2 access before
   stage-1 seal/release yields `RECHECK_E_CONTROL_INVALID_STATE`;
-- the gateway listens on `127.0.0.1` with an ephemeral port; the standalone
+- the gateway listens on the loopback interface with an ephemeral port; the standalone
   stdlib client is copied into each isolated harness workspace as
   `.recheck_gateway_client.py` and explicitly disables proxies
   (`urllib.request.ProxyHandler({})`) so loopback gateway calls never route
@@ -134,7 +134,7 @@ handoffs built under a partial capability declaration carry
 by offline pytest):
 
 ```bash
-.venv/bin/python tests/p32_live_runner.py --out-dir evidence/P3.2/01 --work-dir /tmp/p32-work
+.venv/bin/python tests/p32_live_runner.py --out-dir evidence/P3.2/01 --work-dir "${TMPDIR:-/tmp}/p32-work"
 ```
 
 It requires the real `claude`, `codex`, `pi` CLIs plus preconfigured

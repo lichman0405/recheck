@@ -48,6 +48,7 @@ from recheck.training.rl_loop import (
     P62_STEP1_CHECKPOINT_ID,
     SINGLE_STEP_CLAIM_SCOPE,
     _derive_seed,
+    _p62_summary_metric_block,
     execute_episode,
     get_p62_context,
     masked_token_structure,
@@ -1003,3 +1004,127 @@ def test_cli_help_and_mock_eval_subprocess(tmp_path: Path) -> None:
     assert report["split_selection"]["mode"] == "scenario_ids_file"
     assert report["regrade_consistent"] is True
     assert len((out_dir / "episodes.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+# ---------------------------------------------------------------------------
+# P7.1 round-02 regression: strict_pass_rate must NOT alias mean_reward
+# ---------------------------------------------------------------------------
+
+
+def _synthetic_outcome(
+    scenario_id: str,
+    *,
+    stage1_score: str,
+    stage2_score: str,
+    perfect: bool,
+    status: str = "ok",
+    excluded: bool = False,
+):
+    from recheck.eval.metrics import ClaimOutcome, EpisodeOutcome
+
+    ok1 = stage1_score == "1/1"
+    ok2 = stage2_score == "1/1"
+    claim1 = ClaimOutcome(
+        claim_id="A",
+        stage=1,
+        gold_verdict="accept",
+        submitted_verdict="accept" if ok1 else "defer",
+        score=1 if ok1 else 0,
+        verdict_correct=ok1,
+        evidence_correct=ok1,
+    )
+    claim2 = ClaimOutcome(
+        claim_id="A",
+        stage=2,
+        gold_verdict="accept",
+        submitted_verdict="accept" if ok2 else "defer",
+        score=1 if ok2 else 0,
+        verdict_correct=ok2,
+        evidence_correct=ok2,
+    )
+    return EpisodeOutcome(
+        domain="materials",
+        scenario_id=scenario_id,
+        status=status,
+        excluded_from_model_error=excluded,
+        checker_error_count=1 if excluded else 0,
+        anomaly_queue=(),
+        stage1_claims=(claim1,),
+        stage2_claims=(claim2,),
+        stage1_raw_score_exact=stage1_score,
+        stage1_score_exact=stage1_score,
+        stage2_raw_score_exact=stage2_score,
+        stage2_score_exact=stage2_score,
+        gold_recheck_set=(),
+        model_recheck_set=(),
+        unaffected_claims=("A",),
+        stage1_submitted_verdicts={"A": "accept" if ok1 else "defer"},
+        stage2_submitted_verdicts={"A": "accept" if ok2 else "defer"},
+        perfect=perfect,
+    )
+
+
+def test_strict_pass_rate_partial_credit_episode_is_not_mean_reward() -> None:
+    from recheck.eval.metrics import compute_metrics
+
+    outcomes = [
+        _synthetic_outcome("partial", stage1_score="1/1", stage2_score="0/1", perfect=False)
+    ]
+    metrics = compute_metrics(outcomes)
+    block = _p62_summary_metric_block(metrics, outcomes)
+    assert block["mean_reward"]["value"] == pytest.approx(0.5)
+    assert block["strict_pass_rate"]["value"] == 0.0
+    assert block["strict_pass_rate"]["numerator"] == 0
+    assert block["strict_pass_rate"]["denominator"] == 1
+    assert block["strict_pass_rate"]["status"] == "ok"
+    assert block["strict_pass_rate"]["zero_denominator"] is False
+    assert block["strict_pass_rate"]["name"] == "strict_pass_rate"
+
+
+def test_strict_pass_rate_mixed_batch_differs_from_mean_reward() -> None:
+    from recheck.eval.metrics import compute_metrics
+
+    outcomes = [
+        _synthetic_outcome("perfect", stage1_score="1/1", stage2_score="1/1", perfect=True),
+        _synthetic_outcome("partial", stage1_score="1/1", stage2_score="0/1", perfect=False),
+        _synthetic_outcome("zero_a", stage1_score="0/1", stage2_score="0/1", perfect=False),
+        _synthetic_outcome("zero_b", stage1_score="0/1", stage2_score="0/1", perfect=False),
+    ]
+    metrics = compute_metrics(outcomes)
+    block = _p62_summary_metric_block(metrics, outcomes)
+    assert block["mean_reward"]["value"] == pytest.approx(0.375)
+    assert block["strict_pass_rate"]["value"] == pytest.approx(0.25)
+    assert block["strict_pass_rate"]["numerator"] == 1
+    assert block["strict_pass_rate"]["denominator"] == 4
+    # Backward-compatible one-argument call derives the same strict pass rate
+    # from valid_episode_count and model_error_count.
+    compat = _p62_summary_metric_block(metrics)
+    assert compat["strict_pass_rate"]["value"] == pytest.approx(0.25)
+    assert compat["strict_pass_rate"]["numerator"] == 1
+    assert compat["strict_pass_rate"]["denominator"] == 4
+
+
+def test_strict_pass_rate_zero_valid_episodes_is_na() -> None:
+    from recheck.eval.metrics import compute_metrics
+
+    outcomes: list = []
+    metrics = compute_metrics(outcomes)
+    block = _p62_summary_metric_block(metrics, outcomes)
+    strict = block["strict_pass_rate"]
+    assert strict["status"] == "NA"
+    assert strict["value"] is None
+    assert strict["zero_denominator"] is True
+    assert strict["numerator"] == 0
+    assert strict["denominator"] == 0
+
+    excluded = [
+        _synthetic_outcome(
+            "checker", stage1_score="0/1", stage2_score="0/1", perfect=False,
+            status="checker_error", excluded=True,
+        )
+    ]
+    metrics_excluded = compute_metrics(excluded)
+    block_excluded = _p62_summary_metric_block(metrics_excluded, excluded)
+    assert block_excluded["strict_pass_rate"]["status"] == "NA"
+    assert block_excluded["strict_pass_rate"]["value"] is None
+    assert block_excluded["strict_pass_rate"]["zero_denominator"] is True

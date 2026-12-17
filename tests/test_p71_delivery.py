@@ -589,6 +589,34 @@ def _write_minimal_evidence(root: Path) -> dict[str, Any]:
     )
     (root / "P6.1/02/verification_a.log").write_text("10 passed, 33 deselected in 0.10s\n", encoding="utf-8")
     (root / "P6.1/02/verification_b.log").write_text("12 passed in 0.10s\n", encoding="utf-8")
+    def _synthetic_episode_lines(checkpoint: str) -> str:
+        # Mirrors the real P6.2 episode structure: 350 valid episodes per
+        # checkpoint (186 materials + 164 software), zero outcome.perfect
+        # episodes, and partial-credit (final_reward > 0) counts of 19 (base)
+        # and 114 (step1: 19 materials + 95 software).
+        lines: list[str] = []
+        for idx in range(350):
+            domain = "materials" if idx < 186 else "software"
+            if checkpoint == "base":
+                nonzero = idx < 19
+            else:
+                nonzero = (idx < 19) if domain == "materials" else (idx < 186 + 95)
+            reward = 0.125 if nonzero else 0.0
+            record = {
+                "scenario_id": f"{domain}_base_{idx:04d}",
+                "domain": domain,
+                "final_reward": reward,
+                "outcome": {
+                    "scenario_id": f"{domain}_base_{idx:04d}",
+                    "domain": domain,
+                    "status": "ok",
+                    "excluded_from_model_error": False,
+                    "perfect": False,
+                },
+            }
+            lines.append(json.dumps(record, sort_keys=True))
+        return "\n".join(lines) + "\n"
+
     write_task(
         "P6.2/01",
         {
@@ -671,6 +699,10 @@ def _write_minimal_evidence(root: Path) -> dict[str, Any]:
             "baseline_root": {"benchmark_3_ok": True},
             "all_gates_passed": True,
         },
+        extra_files={
+            "eval_base_episodes.jsonl": _synthetic_episode_lines("base"),
+            "eval_step1_episodes.jsonl": _synthetic_episode_lines("step1"),
+        },
     )
     (root / "P6.2/01/verification_a.log").write_text("10 passed, 33 deselected in 0.10s\n", encoding="utf-8")
     (root / "P6.2/01/verification_b.log").write_text("12 passed in 0.10s\n", encoding="utf-8")
@@ -748,6 +780,33 @@ def test_package_release_minimal_synthetic_evidence(tmp_path: Path) -> None:
     assert rows[("P6.2", "overall_base_mean_reward")]["source_key"] == "blind_comparison.metrics.overall.base.mean_reward"
     assert rows[("P2.1", "core_pytest_passed")]["value"] == 100
     assert rows[("P6.2", "verification_b_passed")]["value"] == 12
+    # P7.1 round-02: strict_pass_rate is recomputed from saved episodes, never
+    # aliased to mean_reward, and carries exact provenance.
+    assert rows[("P6.2", "overall_base_strict_pass_rate")]["value"] == 0.0
+    assert rows[("P6.2", "overall_step1_strict_pass_rate")]["value"] == 0.0
+    assert rows[("P6.2", "overall_base_perfect_episodes")]["value"] == 0
+    assert rows[("P6.2", "overall_step1_perfect_episodes")]["value"] == 0
+    assert rows[("P6.2", "overall_base_nonzero_reward_episodes")]["value"] == 19
+    assert rows[("P6.2", "overall_step1_nonzero_reward_episodes")]["value"] == 114
+    assert rows[("P6.2", "materials_base_strict_pass_rate")]["value"] == 0.0
+    assert rows[("P6.2", "software_step1_strict_pass_rate")]["value"] == 0.0
+    assert rows[("P6.2", "materials_base_nonzero_reward_episodes")]["value"] == 19
+    assert rows[("P6.2", "software_base_nonzero_reward_episodes")]["value"] == 0
+    assert rows[("P6.2", "software_step1_nonzero_reward_episodes")]["value"] == 95
+    for metric, file_name, key in (
+        ("overall_base_strict_pass_rate", "eval_base_episodes.jsonl", "recomputed_outcome_perfect_rate"),
+        ("overall_step1_strict_pass_rate", "eval_step1_episodes.jsonl", "recomputed_outcome_perfect_rate"),
+        ("overall_base_nonzero_reward_episodes", "eval_base_episodes.jsonl", "recomputed_nonzero_reward_count"),
+        ("overall_step1_nonzero_reward_episodes", "eval_step1_episodes.jsonl", "recomputed_nonzero_reward_count"),
+        ("materials_step1_strict_pass_rate", "eval_step1_episodes.jsonl", "recomputed_outcome_perfect_rate"),
+        ("software_step1_nonzero_reward_episodes", "eval_step1_episodes.jsonl", "recomputed_nonzero_reward_count"),
+    ):
+        row = rows[("P6.2", metric)]
+        assert row["source_file"] == f"evidence/P6.2/01/{file_name}"
+        assert row["source_key"] == key
+        assert row["derived"] is True
+    assert ("P6.2", "overall_base_strict_pass_rate") not in missing_keys
+    assert ("P6.2", "overall_step1_strict_pass_rate") not in missing_keys
 
     csv_text = (out_dir / "results_table.csv").read_text(encoding="utf-8")
     assert "P6.2,01,rl_and_blind_eval,overall_base_mean_reward" in csv_text
@@ -787,6 +846,12 @@ def test_package_release_minimal_synthetic_evidence(tmp_path: Path) -> None:
     assert "macOS restricted sandbox" in limitations_md
     assert "P6.1 attempt-02 report header typo" in limitations_md
     assert "No publish or release action has been taken" in limitations_md
+    assert "## L14" in limitations_md
+    assert "aliased" in limitations_md and "0/350" in limitations_md
+    assert "19/350" in limitations_md and "114/350" in limitations_md
+    assert "0.008095" in limitations_md and "0.144167" in limitations_md
+    assert "outcome.perfect" in limitations_md
+    assert table["limitations_and_known_issues"][-1]["id"] == "L14"
     assert len(table["limitations_and_known_issues"]) == len(LIMITATIONS)
     assert "## L01" in render_limitations_markdown()
 
@@ -881,3 +946,167 @@ def test_readme_english_clean_directory_commands_and_no_optional_imports() -> No
     # Sanitized example produced by the demo obeys the same zero-leak rule and
     # canonical digest stability is covered by the determinism test above.
     assert canonical_hash({"ok": True}) == canonical_hash({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# P7.1 round-02: runnable examples, bilingual docs, link + leak checks
+# ---------------------------------------------------------------------------
+
+
+def test_examples_run_offline_and_emit_valid_json() -> None:
+    examples = {
+        "01_custom_materials_scenario.py": (
+            "recheck.example.materials_custom.v1",
+            lambda data: (
+                data["ok"] is True
+                and data["episode_grade"]["perfect"] is True
+                and data["episode_grade"]["reward_exact"] == "1/1"
+                and data["tool_gateway"]["budget_spent"] == 1
+                and set(data["units_seen"]["batches"].values()) >= {"MPa", "kPa"}
+            ),
+        ),
+        "02_evaluate_custom_solver.py": (
+            "recheck.example.custom_solver_eval.v1",
+            lambda data: (
+                data["ok"] is True
+                and data["solvers"]["perfect_reference"]["offline_regrade_consistent"] is True
+                and data["solvers"]["perfect_reference"]["overall"]["strict_pass_rate"] == 1.0
+                and data["solvers"]["naive_partial_credit"]["offline_regrade_consistent"] is True
+                and data["solvers"]["naive_partial_credit"]["overall"]["strict_pass_rate"] == 0.0
+                and data["solvers"]["naive_partial_credit"]["overall"]["mean_reward"] > 0.0
+            ),
+        ),
+        "03_ledger_graph_and_handoff.py": (
+            "recheck.example.ledger_graph_handoff.v1",
+            lambda data: (
+                data["ok"] is True
+                and data["ledger"]["ok"] is True
+                and data["ledger"]["online_rebuilt_view_match"] is True
+                and data["dependency_graph"]["ok"] is True
+                and data["dependency_graph"]["historical_cursor_replay_exact"] is True
+                and data["control_handoff"]["ok"] is True
+                and data["control_handoff"]["stale_write_success_count"] == 0
+                and data["control_handoff"]["fork_isolated"] is True
+            ),
+        ),
+    }
+    for script_name, (schema_version, predicate) in examples.items():
+        script = REPO_ROOT / "examples" / script_name
+        assert script.is_file(), script_name
+        result = subprocess.run(
+            [sys.executable, str(script), "--json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            env={"PATH": "/usr/bin:/bin", "PYTHONUTF8": "1"},
+            check=False,
+            timeout=180,
+        )
+        assert result.returncode == 0, f"{script_name}: {result.stderr}"
+        data = json.loads(result.stdout)
+        assert data["schema_version"] == schema_version
+        assert predicate(data), f"{script_name} assertion failed: {data}"
+        assert "/home/" not in result.stdout and "/Users/" not in result.stdout
+        assert "/tmp/" not in result.stdout
+
+
+def test_bilingual_docs_exist_nonempty_and_links_valid() -> None:
+    required = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "README.zh-CN.md",
+        REPO_ROOT / "docs/USER_GUIDE.md",
+        REPO_ROOT / "docs/USER_GUIDE.zh-CN.md",
+        REPO_ROOT / "docs/ARCHITECTURE.md",
+        REPO_ROOT / "docs/ARCHITECTURE.zh-CN.md",
+        REPO_ROOT / "docs/CLI_REFERENCE.md",
+        REPO_ROOT / "docs/CLI_REFERENCE.zh-CN.md",
+        REPO_ROOT / "examples/README.md",
+        REPO_ROOT / "examples/01_custom_materials_scenario.py",
+        REPO_ROOT / "examples/02_evaluate_custom_solver.py",
+        REPO_ROOT / "examples/03_ledger_graph_and_handoff.py",
+    ]
+    for path in required:
+        assert path.is_file(), path
+        assert path.stat().st_size > 200, path
+
+    # README.md stays 100% English; Chinese README contains CJK content.
+    english_readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert not re.search(r"[一-鿿]", english_readme)
+    zh_readme = (REPO_ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+    assert re.search(r"[一-鿿]", zh_readme)
+    assert "strict_pass_rate" in zh_readme and "mean_reward" in zh_readme
+    assert "0/350" in zh_readme and "19/350" in zh_readme and "114/350" in zh_readme
+    for token in ("US", "USER_GUIDE", "ARCHITECTURE", "CLI_REFERENCE"):
+        assert token in english_readme and token in zh_readme
+
+    markdown_files = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "README.zh-CN.md",
+        *sorted((REPO_ROOT / "docs").glob("*.md")),
+        REPO_ROOT / "examples/README.md",
+    ]
+    link_pattern = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+    checked_links = 0
+    for doc in markdown_files:
+        text = doc.read_text(encoding="utf-8")
+        for match in link_pattern.finditer(text):
+            target = match.group(1).strip("<>")
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            relative = target.split("#", 1)[0]
+            if not relative:
+                continue
+            checked_links += 1
+            destination = (doc.parent / relative).resolve()
+            assert destination.exists(), f"broken relative link in {doc.name}: {target}"
+    assert checked_links >= 80
+
+    # All 14 normative specs are indexed from both architecture documents.
+    arch_en = (REPO_ROOT / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+    arch_zh = (REPO_ROOT / "docs/ARCHITECTURE.zh-CN.md").read_text(encoding="utf-8")
+    for spec in sorted((REPO_ROOT / "docs").glob("*_V1.md")):
+        assert spec.name in arch_en, spec.name
+        assert spec.name in arch_zh, spec.name
+
+    # CLI reference mentions every documented module command and key flags.
+    cli_en = (REPO_ROOT / "docs/CLI_REFERENCE.md").read_text(encoding="utf-8")
+    cli_zh = (REPO_ROOT / "docs/CLI_REFERENCE.zh-CN.md").read_text(encoding="utf-8")
+    for token in (
+        "recheck --version",
+        "recheck doctor",
+        "recheck demo",
+        "recheck schema export",
+        "recheck validate",
+        "recheck control",
+        "recheck.delivery.repro_demo",
+        "recheck.delivery.package",
+        "recheck.eval.frozen_suite",
+        "recheck.harness.capabilities",
+        "recheck.experiments.runner",
+        "recheck.experiments.p52_analysis",
+        "recheck.runners.offline",
+        "recheck.training.p61_audit",
+        "recheck.training.rl_loop",
+        "RECHECK_DAGMEM_BIN",
+        "RECHECK_SURE_BIN",
+        "RECHECK_GRADER_SPLIT_KEY_FILE",
+        "RECHECK_VERIFIERS_WHEEL",
+        "--hard-stop-usd",
+        "--scenario-ids-file",
+    ):
+        assert token in cli_en, token
+        assert token in cli_zh, token
+
+
+def test_all_docs_and_examples_pass_leak_scan() -> None:
+    files = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "README.zh-CN.md",
+        *sorted((REPO_ROOT / "docs").glob("*.md")),
+        *sorted((REPO_ROOT / "examples").glob("*.md")),
+        *sorted((REPO_ROOT / "examples").glob("*.py")),
+    ]
+    assert len(files) >= 8
+    leak = run_leak_scan(files, root=REPO_ROOT)
+    assert leak["leak_count"] == 0, leak["hits"]
+    assert leak["passed"] is True
