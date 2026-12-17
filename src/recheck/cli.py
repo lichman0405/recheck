@@ -279,6 +279,17 @@ def build_parser() -> argparse.ArgumentParser:
     val_parser.add_argument("model", choices=sorted(CORE_MODEL_MAP), help="Core model name.")
     val_parser.add_argument("file", type=Path, help="Path to JSON file to validate.")
 
+    demo_parser = subparsers.add_parser(
+        "demo",
+        help="Run the P7.1 clean-directory offline reproduction demo (4 core flows).",
+    )
+    demo_parser.add_argument(
+        "--out-dir",
+        type=Path,
+        required=True,
+        help="Directory where sanitized_example.json and repro_summary.json are written.",
+    )
+
     _build_control_parser(subparsers)
     return parser
 
@@ -306,6 +317,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "control":
         return _run_control_command(args)
+
+    if args.command == "demo":
+        from recheck.delivery.repro_demo import run_repro_demo
+        from recheck.delivery.sanitize import canonical_json_text
+
+        result = run_repro_demo(args.out_dir)
+        public = {key: value for key, value in result.items() if key != "out_dir"}
+        print(canonical_json_text(public))
+        return 0 if result["ok"] else 1
 
     if args.command == "schema" and args.schema_command == "export":
         digests = export_schemas(args.out_dir)

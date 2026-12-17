@@ -1,252 +1,404 @@
 # Recheck
 
-Recheck is a reproducible, evidence-revision agent benchmark and training environment.
+Recheck is a reproducible, evidence-revision agent benchmark and training
+environment. One evidence revision is the unit of study: given a task whose
+initial decisions depend on versioned evidence, the agent must discover which
+decisions require rechecking after a revision, revise only the affected ones,
+and preserve work that remains valid — all under a hard tool budget, with
+immutable receipts, a self-consistent event ledger, cross-harness handoff, and
+blind evaluation.
+
+This README is the authoritative release-candidate guide for **P7.1**. Every
+command in the clean-directory Quickstart below runs offline with only the
+frozen core dependencies (`pydantic`, `jsonschema`, `pytest`) — no network
+access and no optional `verifiers`, `dagmem`, `SURE` or `torch` installation.
+
+> **Release status and scientific honesty**
+>
+> - The repository is a **release candidate**; no push, publish or external
+>   release action has been taken. Release and publication decisions belong to
+>   the user.
+> - **P6.2 single-step RL (`max_steps=1`) only proves pipeline operability**
+>   (`single_step_claim_scope = "pipeline_operability_only_not_training_gain"`).
+>   It does **not** establish a training gain. Any training-gain claim requires
+>   multi-seed, equal-budget, controlled comparisons.
+> - All public evidence uses the `public_test` split key. The formal blind split
+>   key is held exclusively by the independent reviewer and never appears in the
+>   repository, evidence, logs or solver environment.
 
 ## Requirements
 
-- Python 3.12
-- `uv`
+- Python `3.12`
+- [`uv`](https://docs.astral.sh/uv/) (verified with `uv 0.11.20`; P0.1 also
+  verified `uv 0.10.9`)
 
-## Reproducible Setup (Offline-Capable)
+No other system service, database server, GPU or network connection is needed
+for the core offline reproduction.
 
-```bash
-uv sync --frozen --offline
-uv run recheck doctor
-uv run recheck doctor --json
-uv run pytest
-```
+## Quickstart: Clean-Directory Offline Reproduction
 
-If setting up on a fresh machine without a populated `uv` cache:
+Run these commands from a completely clean checkout of this repository, e.g.:
 
 ```bash
-uv sync --frozen
-uv run recheck doctor
-uv run pytest
+git clone --no-local <path-to-recheck> recheck-clean
+cd recheck-clean
 ```
 
-## Core Ledger (P1.1)
+Then, verbatim:
+
+```bash
+# 1. Offline frozen install into a fresh Python 3.12 virtual environment
+uv sync --frozen --offline --python 3.12
+
+# 1b. Standard frozen sync (when the uv cache is warm or network is available)
+uv sync --frozen --python 3.12
+
+# 2. Local-only diagnostics (JSON; no network or cloud calls)
+uv run --offline recheck doctor --json
+
+# 3. Single-command offline end-to-end walkthrough (all four core flows)
+uv run --offline python -m recheck.delivery.repro_demo --out-dir "${TMPDIR:-/tmp}/recheck-p71-demo"
+
+# 4. Same walkthrough through the `recheck` CLI entry point
+uv run --offline recheck demo --out-dir "${TMPDIR:-/tmp}/recheck-p71-demo-cli"
+
+# 5. Full core offline test suite (expects 0 failed and 0 skipped)
+uv run --offline pytest -m "not verifiers and not dagmem and not sure" -ra
+```
+
+Expected results:
+
+- `uv sync --frozen --offline --python 3.12` exits `0` using only the locked
+  cache.
+- `recheck doctor --json` exits `0` and reports `"overall_status": "ok_isolated"`
+  when the optional sibling repositories (`verifiers`, `SURE`, `dagmem`) are
+  absent, with `"network_calls_made": 0`; it never calls a cloud provider.
+- Both demo commands exit `0` and write deterministic
+  `sanitized_example.json` and `repro_summary.json` into the given `--out-dir`.
+  The same `--out-dir` may be reused; deterministic canonical digests are
+  identical across repeated runs.
+- The core pytest command exits `0` with `0 failed` and `0 skipped`; optional
+  integration tests marked `verifiers`, `dagmem` or `sure` are deselected
+  (never skipped or silently passed).
+
+### What the Offline Demo Covers
+
+`recheck.delivery.repro_demo` (also exposed as `recheck demo`) runs four
+deterministic core-only flows and records canonical digests:
+
+1. **Offline two-stage A/B/C materials revision** — synthetic baseline scenario
+   (`Stage1View` initial accept for A/B/C, Stage-1 seal, Stage-2 revocation of
+   `inst_1` v1, controlled query of `inst_1` returning v2, revised bounds:
+   A `[5, 9]` becomes `defer`, B `[8, 12]` stays `accept` with updated v2
+   reference, C `[6, 8]` keeps v1 reference and `accept`). Gold sets are
+   `recheck_set={A,B}`, `flip_set={A}`, `unaffected_set={C}`; an independent
+   exact-arithmetic oracle inside the demo agrees with the production grader;
+   the graded episode is perfect (`reward_exact = "1/1"`).
+2. **Deterministic event replay** — a fresh SQLite WAL `Ledger` records budget
+   initialization plus two receipts, replays the second receipt 25 times
+   idempotently (zero added events, same receipt), rejects an over-budget
+   attempt with `RECHECK_E_BUDGET_EXCEEDED`, then verifies
+   `online_state_view()` equals `rebuild_state_view()` byte-for-byte and by
+   canonical digest, including after closing and reopening the store.
+3. **Evidence revision and dependency recheck** — a multi-parent diamond
+   dependency graph exercises revoke, confirm, re-revoke (newer event sequence),
+   archived-node propagation and unarchive recomputation; every historical
+   cursor is replayed byte-for-byte via `query_at`/`query_at_digest`; the same
+   graph events recorded in the ledger rebuild an identical graph through
+   ledger and outbox replay.
+4. **Multi-harness control-plane handoff** — simulated Claude Code → Codex → Pi
+   flows across `pause`, `inspect`, `inject` (paused inject fails closed; a
+   realtime inject after resume applies with unchanged epoch and `message_id`
+   dedupe), `review` (read-only, rejects writes, never steals lease), `takeover`
+   (epoch +1, schema-valid `Handoff`, verified workspace snapshot/diff,
+   preserved budget), `resume` (strict identity preflight: mismatch rejected,
+   valid resume applied), and `fork` (isolated Pi branch inheriting budget,
+   retry count and task state). Every stale writer action is rejected with
+   `RECHECK_E_EPOCH_STALE`; zero stale writes succeed; sanitized portable
+   handoff bundle is recorded in `sanitized_example.json`.
+
+### Delivery Packaging (Maintainer / Reviewer Aid)
+
+`recheck.delivery.package` consolidates accepted evidence into a machine-readable
+run manifest, verbatim results tables, limitations and a leak scan:
+
+```bash
+uv run --offline python -m recheck.delivery.package package \
+  --evidence-dir <workspace>/evidence \
+  --out-dir <delivery-dir> \
+  --repo-dir <recheck-repo> \
+  --oversight-events <workspace>/oversight/events.jsonl
+```
+
+It writes `run_manifest.json`, `results_table.json`, `results_table.csv`,
+`results_table.md`, `limitations_and_known_issues.md` and `leak_scan.json`. A standalone scan can be
+run with:
+
+```bash
+uv run --offline python -m recheck.delivery.package leak-scan \
+  --scan-dir <directory> --out <directory>/leak_scan.json
+```
+
+## Core Capabilities and Normative Contracts
+
+### Frozen Protocol, Schema and Split (P0.2)
+
+`recheck.protocol` defines versioned strict models (`Event`, `Evidence`,
+`ClaimRevision`, `Decision`, `Receipt`, `Handoff`, `RunManifest`,
+`SplitManifest`, `ExternalReportEnvelope`), canonical JSON/hashing, frozen JSON
+Schemas under `src/recheck/protocol/schemas/`, compatibility/migration rules,
+a validated JSONL writer that preserves Unicode line separators, and the
+`recheck-split-v1` 60/20/20 grouping/freeze algorithm with reviewer-held formal
+blind keys (fail-closed when missing; never falls back to the public test key).
+See `docs/PROTOCOL_V1.md`.
+
+### Event Ledger and Crash Recovery (P1.1)
 
 `recheck.core` provides a SQLite WAL authoritative event ledger with
-content-addressed objects, transactional outbox, leases/epochs, idempotency
-keys, budgets, external-operation intent/result records, crash recovery, and
-state-view rebuild from events. See `docs/LEDGER_V1.md` for the full contract
-and fault-injection points.
+content-addressed objects, a transactional outbox, leases and epochs,
+idempotency keys, hard budgets, intent/result records for external operations,
+crash recovery, and state-view rebuild from events. See `docs/LEDGER_V1.md`.
 
-```bash
-uv run --offline pytest -ra -v
-```
-
-## Dependency Graph & Evidence Revision (P1.2)
+### Dependency Graph and Evidence Revision (P1.2)
 
 `recheck.core.graph` implements the event-sourced dependency graph with
-`observed` / `declared` / `verified` edge kinds, orthogonal `visibility`,
-`validity` (including version `supersedes`), and event-order-sensitive
-`recheck_reasons`, conservative scope expansion with coverage gaps, cycle
-rejection, cursor-addressed historical replay (`query_at`), an independent
-naive reference test (500 fixed-seed random graphs), and P1.1 ledger/outbox
-replay integration. See `docs/DEPENDENCY_GRAPH_V1.md` for the normative
-contract.
+`observed` / `declared` / `verified` edge kinds, orthogonal `visibility`
+(`active`/`archived`), `validity` (including version `supersedes`), event-order
+sensitive `recheck_reasons`, conservative scope expansion with coverage gaps,
+cycle rejection, cursor-addressed historical replay (`query_at`), and a 500
+fixed-seed random graph differential against an independent naive reference.
+See `docs/DEPENDENCY_GRAPH_V1.md`.
 
-## Pinned Upstream Baselines
-
-`recheck doctor` checks the following optional sibling repositories (if present) against their pinned `main` commits without making any network or cloud calls:
-
-- `verifiers`: `38dedcf463855636bc79bbcc25d0101cf45a6b84`
-- `SURE`: `5e43d1e0e0ed9234debe7a4d35ff8f0c9338f3e7`
-- `dagmem`: `a2cf0aa5f1e177bf14074e2d7c5a74477ec915a4`
-
-## Materials Environment & Independent Grader (P2.1)
+### Materials Environment and Independent Grader (P2.1)
 
 `recheck.domains.materials` provides the deterministic two-stage A/B/C
 materials environment and six-variant generator (baseline, unrelated
-correction, unavailable report, exact MPa/kPa/GPa unit transform,
-bidirectional threshold flips, and same-values/different-source). It exposes a
-strictly public `Stage1View`, an explicit stage-1 seal -> stage-2 revocation
-handshake, a hard-budget controlled tool gateway with immutable receipts, and
-an exact `fractions.Fraction` calculator with decide-before-rounding
-half-even output. `recheck.grading.materials` is the private grader reading
-submissions plus runner receipts (never self-reported tool calls), enforcing
-per-claim verdict/numeric/evidence/receipt checks, `false_accept` caps,
-separate cost/auxiliary metrics, and checker-error exclusion from model error.
-See `docs/MATERIALS_ENV_V1.md` for the frozen contract and the 500-scenario
-independent differential replay:
+correction, unavailable report, exact MPa/kPa/GPa unit transform, bidirectional
+threshold flips, same-values/different-source). It exposes a strictly public
+`Stage1View`, an explicit Stage-1 seal → Stage-2 revocation handshake, a
+hard-budget controlled tool gateway with immutable receipts, and an exact
+`fractions.Fraction` calculator with decide-before-rounding half-even output.
+`recheck.grading.materials` is the private grader reading submissions plus
+runner receipts (never self-reported tool calls), enforcing per-claim
+verdict/numeric/evidence/receipt checks, `false_accept` caps, separate
+cost/auxiliary metrics, and checker-error exclusion from model error. See
+`docs/MATERIALS_ENV_V1.md`. The 500-scenario independent differential runner
+is reproducible offline:
 
 ```bash
 uv run --offline python tests/materials_differential_runner.py \
-  --seed 20261216 --count 500 --output /tmp/materials_differential_500.json
-uv run --offline pytest -ra -v
+  --seed 20261216 --count 500 --output "${TMPDIR:-/tmp}/materials_differential_500.json"
 ```
 
-## Verifiers Native Runner (P2.2)
+### Verifiers Native Runner (P2.2)
 
-The locked Verifiers build (`38dedcf463855636bc79bbcc25d0101cf45a6b84`,
-wheel `verifiers-0.5.2.dev29-py3-none-any.whl`, SHA-256
+The locked Verifiers build (`38dedcf463855636bc79bbcc25d0101cf45a6b84`, wheel
+`verifiers-0.5.2.dev29-py3-none-any.whl`, SHA-256
 `182d43c2a183e61c00e229392b5f33935ac90b3038bbd093669597853caae7bf`) is
 integrated natively through the top-level plugin package `recheck_materials`
-(`__all__ = ["RecheckMaterialsEnv", "RecheckMaterialsTaskset"]`). It provides:
+(`__all__ = ["RecheckMaterialsEnv", "RecheckMaterialsTaskset"]`). It provides a
+`verifiers.v1.Taskset`/`Task` with strictly public Stage-1/Stage-2 `TaskData`,
+an MCP `Toolset` whose budget/idempotency/receipts live atomically in the P1.1
+SQLite WAL `EventLedger` (never Verifiers' shared last-write-wins `state`), a
+custom `verifiers.v1.Env`, JSONL Trace export with receipt manifests/ledger
+copies, cold-start offline rescoring (`python -m recheck.runners.offline`), and
+wheel-SHA verification helpers (`recheck.verifiers_lock`). Core modules and
+`recheck doctor` continue to work when `verifiers` is not installed. See
+`docs/VERIFIERS_RUNNER_V1.md`.
 
-- a `verifiers.v1.Taskset` / `Task` with strictly public Stage-1 and Stage-2
-  `TaskData` (opaque `scenario_id` only; private scenarios stay in a
-  server/scoring-side store);
-- a task-level MCP `Toolset` exposing `fetch_instrument_report` whose budget,
-  idempotency and immutable receipts live atomically in the P1.1 SQLite WAL
-  `EventLedger` (never Verifiers' shared last-write-wins `state`);
-- a custom `verifiers.v1.Env` orchestrating Stage-1 seal → Stage-2 notice +
-  controlled tool rollout → `MaterialsGrader` finalization from persisted
-  receipts;
-- JSONL Trace export with saved receipt manifests/ledger copies and
-  `python -m recheck.runners.offline` cold-start rescoring;
-- `recheck.verifiers_lock` metadata/wheel-SHA verification helpers.
-
-Core modules and `recheck doctor` still work without `verifiers` installed.
-See `docs/VERIFIERS_RUNNER_V1.md` for the complete contract.
-
-```bash
-# Core-only environment (no verifiers installed)
-uv sync --frozen --offline --python 3.12
-uv run --offline recheck doctor --json
-uv run --offline pytest -m "not verifiers" -ra
-
-# Locked Verifiers environment (wheel verified offline)
-# uv venv --python 3.12 /tmp/venv
-# uv pip install --offline "$RECHECK_VERIFIERS_WHEEL" -e . pytest pytest-asyncio
-# /tmp/venv/bin/python -m pytest -ra
-```
-
-## Takeover Control & Portable Snapshots (P3.1)
+### Takeover Control and Portable Snapshots (P3.1)
 
 `recheck.control` implements the independent takeover control plane persisted
-on the P1.1 SQLite WAL `Ledger` + `ObjectStore`:
-
-- seven control commands with persisted structured receipts, idempotent
-  replay/conflict detection, and `received -> applied|failed` transitions:
-  `pause`, `inspect`, `inject`, `review`, `takeover`, `resume`, `fork`;
-- Python API (`ControlController`) and `recheck control <command>` CLI;
-- unified `HarnessCapabilities` declarations for deterministic simulated
-  `claude` / `codex` / `pi` adapters, including both realtime-inject and
-  no-realtime-inject profiles;
-- strict lease/epoch/budget/retry semantics: `pause` / `takeover` / degraded
-  `inject` increment epoch and revoke old writers; realtime `inject` stays in
-  session without epoch change and dedupes by `message_id` / idempotency key;
-  read-only `review` and `inspect` never steal the lease or increment epoch;
-  `resume` checks task data/config hashes, grading policy version, tool
-  versions and run identity and never resets budget/retry; `fork` creates an
-  isolated branch from an event cursor with inherited committed state, budget,
-  retry count and pending operations;
-- portable content-hash workspace snapshots/diffs archived in `ObjectStore`
-  and embedded in strictly P0.2-schema-validated `Handoff` packages, with path
-  escape / case-collision protection and corrupt snapshot/handoff detection,
-  audit events, and consistent-checkpoint fallback that preserves budget,
-  retry count and pending operations;
-- deterministic 9 directed handoffs x 4 fault classes = 36-case matrix tests
-  (`tests/test_handoff_matrix.py`) plus cross-process persistence tests.
-
-See `docs/TAKEOVER_CONTROL_V1.md` for the normative contract.
+on the P1.1 SQLite WAL `Ledger` + `ObjectStore`: seven control commands
+(`pause`, `inspect`, `inject`, `review`, `takeover`, `resume`, `fork`) with
+persisted structured receipts, idempotent replay/conflict detection,
+`received -> applied|failed` transitions, a unified `HarnessCapabilities`
+declaration for deterministic simulated `claude`/`codex`/`pi` adapters (with
+realtime and no-realtime profiles), strict lease/epoch/budget/retry semantics,
+portable content-hash snapshots/diffs embedded in schema-validated `Handoff`
+packages, path-escape/case-collision/corruption detection, and a deterministic
+9 directed handoffs × 4 fault classes = 36-case matrix. Python API
+(`ControlController`) and CLI (`recheck control <command>`). See
+`docs/TAKEOVER_CONTROL_V1.md`.
 
 ```bash
-uv run --offline pytest -m "not verifiers" -ra
 uv run --offline recheck control --help
 ```
 
-## Real Harness Integration (P3.2)
+### Real Harness Integration (P3.2)
 
 `recheck.harness` provides real Claude Code / Codex / Pi integration:
-
-- `RealHarnessRegistry` probes real CLI versions, authentication availability,
-  redacted endpoint identifiers (`https://[REDACTED_HOST]/...`), MCP, container,
-  real-time steering, process-snapshot and observation-scope capabilities, and
-  fails closed with `RECHECK_E_HARNESS_UNAVAILABLE` /
-  `RECHECK_E_HARNESS_UNAUTHENTICATED`;
-- `RealHarnessAdapter` runs real `claude -p`, `codex exec`, `pi -p` CLIs with
-  nested Claude env scrubbed, `stdin=DEVNULL`, isolated workspaces, timeout and
-  control-driven process-group termination, parsing structured output into
-  strictly redacted traces;
-- `ControlEnforcedGateway` is a loopback HTTP + standalone client + stdio MCP
-  adapter that enforces `(scope, epoch, session_id, actor, lease_token)` on the
-  P1.1 ledger, issues/verifies HMAC-SHA256 server-signed tokens (cross-checked
-  against controller-side `observation_scope`), bypasses system/env proxies for
-  loopback calls, atomically deducts budget, writes `operation_id`, `Receipt`
-  and `Evidence` observation records with the report's actual integer version
-  (`v2` -> `2`), and rejects stale/tampered tokens with
-  `RECHECK_E_LEASE_STALE_EPOCH`/`RECHECK_E_OBSERVATION_SCOPE_FORBIDDEN`/
-  `RECHECK_E_INVALID_VALUE` and zero ledger change;
-- `ExternalSession` forces external free sessions to
-  `observation_scope="partial"` and rejects any `full` claim with
-  `RECHECK_E_OBSERVATION_SCOPE_FORBIDDEN`;
-- `tests/p32_live_runner.py` drives all 9 directed real-harness handoffs,
-  inject/pause/review control actions, partial observation and the desensitized
-  replayable example; inference uses only public format validation and keeps
-  every attempt trace, invoking the independent grader exactly once after both
-  submissions are sealed; offline unit/contract tests use local executable
-  shims and loopback gateways with zero skips.
-
-See `docs/HARNESS_LIVE_V1.md` for the full contract.
+`RealHarnessRegistry` capability/auth probes with redacted endpoints and
+fail-closed error codes; `RealHarnessAdapter` running real `claude -p`,
+`codex exec`, `pi -p` CLIs in isolated workspaces with scrubbed environment,
+timeouts and process-group termination; `ControlEnforcedGateway` (loopback HTTP
++ standalone client + stdio MCP adapter, proxy-bypassing) enforcing
+`(scope, epoch, session_id, actor, lease_token)` with server-signed HMAC-SHA256
+tokens, cross-checked observation scope, atomic budget deduction, receipt and
+`Evidence` observation records (actual integer report version, e.g. `v2 -> 2`)
+and zero-state-change stale/tampered rejection; and `ExternalSession` forced to
+`observation_scope="partial"`. Live runs require authenticated real CLIs and a
+model endpoint; the sanitized replayable example is re-gradable offline. See
+`docs/HARNESS_LIVE_V1.md`.
 
 ```bash
 uv run --offline python -m recheck.harness.capabilities --json
-uv run --offline pytest -m "not verifiers" -ra
-# Live (requires authenticated real CLIs + model endpoint):
-# .venv/bin/python tests/p32_live_runner.py --out-dir evidence/P3.2/01 --work-dir /tmp/p32-work
 ```
 
-## Real dagmem Projection & Memory Ablation (P4.1)
+### Real dagmem Projection and Memory Ablation (P4.1)
 
-`recheck.memory` provides the unified memory interface with three controlled
-arms (`no-memory`, `flat-log`, `dagmem`). The projector drives the real locked
-Rust `dagmem` binary (`RECHECK_DAGMEM_BIN`, commit
-`a2cf0aa5f1e177bf14074e2d7c5a74477ec915a4`) from the P1.1 transactional
-outbox, maintains an independent `active`/`archived` visibility table,
-branch-isolated stores, event<->record mappings, a watermark lag guard
-(`RECHECK_E_PROJECTION_LAG`) and crash-replay reconciliation via `dagmem log`.
-See `docs/MEMORY_V1.md` for the normative contract.
+`recheck.memory` provides a unified memory interface with three controlled arms
+(`no-memory`, `flat-log`, `dagmem`). The projector drives the real locked Rust
+`dagmem` binary (environment variable `RECHECK_DAGMEM_BIN`, commit
+`a2cf0aa5f1e177bf14074e2d7c5a74477ec915a4`, version output `dagmem 0.1.0`,
+binary SHA-256
+`d1ae0e52b053716001b78e63da6acf3995129ac94bc5242da7eba144f40137ed`) from the
+P1.1 transactional outbox, maintaining an independent `active`/`archived`
+visibility table, branch-isolated stores, event↔record mappings, a watermark lag
+guard (`RECHECK_E_PROJECTION_LAG`) and crash-replay reconciliation via
+`dagmem log`. `@pytest.mark.dagmem` tests fail (never skip) when the binary is
+absent. See `docs/MEMORY_V1.md`.
 
-```bash
-# Core offline tests (no Rust binary / no Verifiers required)
-uv run --offline pytest -m "not verifiers and not dagmem" -ra
-# Real binary contract, edge cases, rebuild and ablation tests
-uv run --offline pytest -m dagmem -ra
-# Evidence runner (real RECHECK_DAGMEM_BIN required)
-uv run --offline python tests/p41_evidence_runner.py \
-  --out-dir /tmp/p41-evidence --work-dir /tmp/p41-work
-```
+### Real SURE Software Task (P4.2)
 
-`@pytest.mark.dagmem` tests fail instead of skipping when the binary is absent.
+`recheck.domains.software` integrates the real locked Rust `SURE` binary
+(environment variable `RECHECK_SURE_BIN`, commit
+`5e43d1e0e0ed9234debe7a4d35ff8f0c9338f3e7`, version output `SURE 0.1.2`,
+binary SHA-256
+`3c9306d1962f4a8f06c5caf8567ed1d3fd5c505b4edf1a1f0492c77e5b67c6f5`). It
+parses and preserves `JsonReport` v3 (unknown fields retained separately and
+never used as verdict evidence; missing required fields / unknown major
+versions abort automatic verdicts), distinguishes execution status from domain
+verdicts, evaluates fixed-check receipts and repair contracts, plans
+fine-grained reuse after project-fingerprint changes, probes work-volume case
+sensitivity, and refuses conflicting cross-volume snapshot restores. See
+`docs/SOFTWARE_TASK_V1.md`.
 
-## Training Admission & Data Lineage (P6.1)
+### Frozen Evaluation Suite and Anti-Cheat (P5.1)
 
-`recheck.training` pins the `prime-rl` + compatible `verifiers` training stack,
-freezes the `prime_rl_recheck_v1.toml` training configuration, enforces strict
-whole-group admission with nine structured quarantine reason codes and
-per-family rejection-rate monitoring, and provides a SQLite WAL lineage store
-with backward trace to raw events, upstream evidence revocation propagation
-and a hard checkpoint release gate (`RECHECK_E_LINEAGE_TAINTED`). See
-`docs/TRAINING_ADMISSION_V1.md` and run:
+`recheck.eval` implements the dual-domain frozen scenario pool (1,800 scenarios:
+900 materials + 900 software across 900 atomic groups), `recheck-split-v1`
+60/20/20 split with public/private non-leakage, independent software reference
+oracle agreement, strict metric/zero-denominator handling, checker-exception
+accounting, false-accept reward caps, anti-cheat policies (`always_defer`,
+`copy_stage1`, `query_all`, `forged_ref`, `wrong_evidence_version`) and
+per-split reporting. See `docs/FROZEN_EVAL_V1.md`.
+
+### Controlled Real-Model Experiments and Attribution (P5.2)
+
+`recheck.experiments` provides the controlled real-model experiment runner,
+hard budget guard, frozen prompt accounting, per-arm metrics with seed
+breakdowns, paired cluster-bootstrap comparisons and auxiliary intervention
+episodes. See `docs/EXPERIMENTS_V1.md`.
+
+### Training Admission and Data Lineage (P6.1)
+
+`recheck.training` pins the `prime-rl` + compatible `verifiers` training stack
+(`prime_rl_recheck_v1.toml`), enforces strict whole-group admission with nine
+structured quarantine reason codes and per-family rejection-rate monitoring,
+and provides a SQLite WAL lineage store with backward trace to raw events,
+upstream evidence revocation propagation and a hard checkpoint release gate
+(`RECHECK_E_LINEAGE_TAINTED`). See `docs/TRAINING_ADMISSION_V1.md`.
 
 ```bash
 uv run --offline python -m recheck.training.p61_audit --out-dir <dir>
 ```
 
-## Real Single-Step RL Training Loop (P6.2)
+### Real Single-Step RL Training Loop (P6.2)
 
-`recheck.training.rl_loop` provides the P6.2 real single-step GRPO training
-loop and deterministic greedy blind re-evaluation CLI.  Core imports remain
-100% offline with no hard `torch`/`transformers`/`verifiers` dependency; GPU
-imports are lazy inside `TorchPolicyBackend`.  It runs the real frozen
-materials & software scenarios through a minimal tool harness with stage
-isolation, hard budgets and immutable receipts; captures raw-precision
-behavior-logprob streams; admits whole groups through the P6.1 gate; proves
-logprob/position alignment and masked-token exclusion; performs a clipped
-policy-gradient update with distributed gradient reduction; saves/reloads
-`ckpt_p62_step1` and registers full lineage.  `eval-blind` emits exact P5.1
-metrics overall and by domain plus re-gradable per-episode JSONL, and supports
-`--scenario-ids-file` for arbitrary held-out slices without a formal key.  See
-`docs/TRAINING_RL_LOOP_V1.md`.
+`recheck.training.rl_loop` provides the real single-step GRPO training loop and
+deterministic greedy blind re-evaluation CLI. Core imports remain 100% offline
+with no hard `torch`/`transformers`/`verifiers` dependency; GPU imports are
+lazy inside `TorchPolicyBackend`. It runs frozen materials and software
+scenarios through a minimal tool harness with stage isolation, hard budgets and
+immutable receipts; captures raw-precision behavior-logprob streams; admits
+whole groups through the P6.1 gate; proves logprob/position alignment and
+masked-token exclusion; performs a clipped policy-gradient update with
+distributed gradient reduction; saves/reloads `ckpt_p62_step1` and registers
+full lineage. `eval-blind` emits exact P5.1 metrics overall and by domain plus
+re-gradable per-episode JSONL, and supports `--scenario-ids-file` for arbitrary
+held-out slices without a formal key. See `docs/TRAINING_RL_LOOP_V1.md`.
 
 ```bash
 uv run --offline pytest tests/test_p62_rl_loop.py -ra
-# Real 4x RTX 3090 run (Phase 2):
+# Real 4x RTX 3090 run (optional GPU environment):
 # torchrun --nproc_per_node=4 --standalone -m recheck.training.rl_loop train-step \
 #   --out-dir <dir> --backend torch --local-files-only --gpu-count 4
 # torchrun --nproc_per_node=4 --standalone -m recheck.training.rl_loop eval-blind \
 #   --out-dir <dir> --backend torch --local-files-only --checkpoint base --gpu-count 4
 ```
+
+## Optional Integrations
+
+The clean core install deliberately excludes these optional artifacts; each is
+resolved only by the corresponding marked tests/runners and fails closed when
+missing.
+
+| Integration | Pinned artifact | Verification command (after providing the artifact) |
+|---|---|---|
+| Verifiers `0.5.2.dev29` | commit `38dedcf463855636bc79bbcc25d0101cf45a6b84`; wheel `verifiers-0.5.2.dev29-py3-none-any.whl` SHA-256 `182d43c2a183e61c00e229392b5f33935ac90b3038bbd093669597853caae7bf` | install the locked wheel offline, then `.venv/bin/python -m pytest -ra` |
+| Real `dagmem 0.1.0` | commit `a2cf0aa5f1e177bf14074e2d7c5a74477ec915a4`; binary SHA-256 `d1ae0e52b053716001b78e63da6acf3995129ac94bc5242da7eba144f40137ed` | `RECHECK_DAGMEM_BIN=<binary> uv run --offline pytest -m dagmem -ra` |
+| Real `SURE 0.1.2` | commit `5e43d1e0e0ed9234debe7a4d35ff8f0c9338f3e7`; binary SHA-256 `3c9306d1962f4a8f06c5caf8567ed1d3fd5c505b4edf1a1f0492c77e5b67c6f5` | `RECHECK_SURE_BIN=<binary> uv run --offline pytest -m sure -ra` |
+| Full stack | locked wheel + both Rust binaries | `.venv/bin/python -m pytest -ra` |
+| P6.2 GPU loop | PyTorch CUDA + `torchrun` + `Qwen/Qwen2.5-1.5B-Instruct` local weights | commands under `Real Single-Step RL Training Loop (P6.2)` |
+
+For the full stack, create an isolated environment and install the verified
+wheel offline (replace placeholders with local paths):
+
+```bash
+uv venv --python 3.12 .venv-full
+uv pip install --python .venv-full/bin/python --offline "$RECHECK_VERIFIERS_WHEEL" -e . pytest pytest-asyncio
+RECHECK_DAGMEM_BIN=<dagmem-binary> RECHECK_SURE_BIN=<sure-binary> \
+  .venv-full/bin/python -m pytest -ra
+```
+
+## Reproducibility and Release Boundaries
+
+### Pinned Upstream Baselines
+
+`recheck doctor` checks optional sibling repositories (if present) against their
+pinned `main` commits without making any network or cloud calls and reports
+`match`, `missing` or `mismatch` (with worktree cleanliness):
+
+- `verifiers`: `38dedcf463855636bc79bbcc25d0101cf45a6b84` (wheel `0.5.2.dev29`, SHA-256 `182d43c2a183e61c00e229392b5f33935ac90b3038bbd093669597853caae7bf`)
+- `SURE`: `5e43d1e0e0ed9234debe7a4d35ff8f0c9338f3e7` (`SURE 0.1.2`)
+- `dagmem`: `a2cf0aa5f1e177bf14074e2d7c5a74477ec915a4` (`dagmem 0.1.0`)
+
+Additional locked artifacts verified by the P6.1/P6.2 evidence:
+
+- `prime-rl` main `ff2c42a4d7de570812395237faf840e39b420535` (version `0.12.0`; its
+  `deps/verifiers` gitlink `0f8c7f7fdee1863b30fff837f3871caae5c0a02c` is 29
+  commits behind the locked Verifiers pin)
+- `uv.lock` SHA-256 `242afcccb368447c36155a68bffe2ff02726fb46a8262e2037aed121576b830e`
+- `pyproject.toml` SHA-256 `f9f79dd6ad7749c16d1880d4db56b5301886bd18f0b0a84806d8bc510b5b5dd7`
+- Frozen training config `src/recheck/training/configs/prime_rl_recheck_v1.toml`:
+  raw SHA-256 `0d986475399f34cfa2b5bafad859eff6118e1522bc66df04d02b8e1409338ae1`,
+  canonical digest `sha256:98272c0a7fe4c742a08a9cabe9973b7d477765d855252dfbb8272c846198250f`
+
+### Formal Blind-Split Key Isolation
+
+The split algorithm (`recheck-split-v1`) requires an HMAC-SHA256 key. Public
+development and evidence workflows use the clearly labelled `public_test` key.
+The formal blind split key is supplied only by the independent reviewer, is never
+stored in the repository, CLI arguments, logs, manifests, evidence packages or
+solver environment, and missing formal keys fail closed — there is no fallback
+to the test key. Formal blind inputs and answers remain isolated with the
+reviewer.
+
+### Training-Gain Claim Scope
+
+P6.2 executed one real optimizer step on 4 of 8 RTX 3090 GPUs
+(`gpu-baremetal-8x3090`, PyTorch DDP, 4 training groups, 3 groups with zero
+reward variance). It demonstrates **pipeline operability only**, not training
+gain. No claim of model improvement is made. A training-gain claim requires
+multi-seed, equal-budget, controlled comparisons with pre-registered metrics and
+independent blind evaluation. See `limitations_and_known_issues.md` in the
+P7.1 delivery package for the complete list of scope boundaries and known
+issues.
+
+### Release Action
+
+Repositories are versioned by local commits only. Nothing is pushed or
+published by the project tooling. Release and publication decisions belong to
+the user, and a release candidate must pass all P0–P7.1
+gates plus independent reviewer reproduction on the same candidate SHA.
