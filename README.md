@@ -225,3 +225,28 @@ and a hard checkpoint release gate (`RECHECK_E_LINEAGE_TAINTED`). See
 ```bash
 uv run --offline python -m recheck.training.p61_audit --out-dir <dir>
 ```
+
+## Real Single-Step RL Training Loop (P6.2)
+
+`recheck.training.rl_loop` provides the P6.2 real single-step GRPO training
+loop and deterministic greedy blind re-evaluation CLI.  Core imports remain
+100% offline with no hard `torch`/`transformers`/`verifiers` dependency; GPU
+imports are lazy inside `TorchPolicyBackend`.  It runs the real frozen
+materials & software scenarios through a minimal tool harness with stage
+isolation, hard budgets and immutable receipts; captures raw-precision
+behavior-logprob streams; admits whole groups through the P6.1 gate; proves
+logprob/position alignment and masked-token exclusion; performs a clipped
+policy-gradient update with distributed gradient reduction; saves/reloads
+`ckpt_p62_step1` and registers full lineage.  `eval-blind` emits exact P5.1
+metrics overall and by domain plus re-gradable per-episode JSONL, and supports
+`--scenario-ids-file` for arbitrary held-out slices without a formal key.  See
+`docs/TRAINING_RL_LOOP_V1.md`.
+
+```bash
+uv run --offline pytest tests/test_p62_rl_loop.py -ra
+# Real 4x RTX 3090 run (Phase 2):
+# torchrun --nproc_per_node=4 --standalone -m recheck.training.rl_loop train-step \
+#   --out-dir <dir> --backend torch --local-files-only --gpu-count 4
+# torchrun --nproc_per_node=4 --standalone -m recheck.training.rl_loop eval-blind \
+#   --out-dir <dir> --backend torch --local-files-only --checkpoint base --gpu-count 4
+```
