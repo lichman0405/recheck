@@ -5,34 +5,16 @@
 This guide is task-oriented and copy-pasteable. Commands assume you are at the
 `recheck` repository root unless stated otherwise.
 
-## 0. What to Share vs Never Share
+## Packaging and Leak Scanning
 
-**Safe to share:** the `recheck/` repository itself (source, tests, docs,
-examples, `uv.lock`, frozen schemas and the public evidence summaries). The
-core offline install uses only `pydantic`, `jsonschema`, `pytest`.
-
-**Never share:**
-
-- any external `.env` file or shell history containing provider keys
-  (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.) or gateway tokens
-  (`RECHECK_GATEWAY_TOKEN`);
-- the formal blind split key or the file pointed to by
-  `RECHECK_GRADER_SPLIT_KEY_FILE` — it belongs exclusively to the independent
-  reviewer;
-- raw local usernames, absolute home-directory paths (with a home or user
-  mount prefix), IPv4 addresses, host names (use `[HOME]`, `[USER]`, `[TMP]`, `[REDACTED]`, `work-server`,
-  `gpu-baremetal-8x3090`) or private keys;
-- historical evidence under `evidence/P0.1/`–`evidence/P6.2/` and
-  `evidence/P7.1/01/`, or anything under `reviews/`.
-
-Before packaging or sending any file, run:
+Before packaging or distributing artifacts, scan the target directory for local paths, usernames, IPv4 addresses, or credentials:
 
 ```bash
 uv run --offline python -m recheck.delivery.package leak-scan \
   --scan-dir <directory> --out <directory>/leak_scan.json
 ```
 
-It must report `"leak_count": 0, "passed": true`.
+The command passes when `"leak_count": 0` and `"passed": true`. Never include `.env` files, API tokens, or the file pointed to by `RECHECK_GRADER_SPLIT_KEY_FILE`.
 
 ## Scenario 1 — First-time Install, Doctor, Demo, and Reading the Output
 
@@ -51,7 +33,7 @@ uv run --offline python examples/01_custom_materials_scenario.py --json
 uv run --offline python examples/02_evaluate_custom_solver.py --json
 uv run --offline python examples/03_ledger_graph_and_handoff.py --json
 
-# Optional: standalone offline interactive HTML visualizer (View A demo)
+# Optional: standalone offline interactive HTML report
 uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
 ```
 
@@ -139,7 +121,7 @@ Built-in policies for comparison (`recheck.eval.POLICIES`): `golden_control`,
 for two custom solver wrappers and a side-by-side `strict_pass_rate` vs
 `mean_reward` demonstration.
 
-### 2.3 How to interpret every metric
+### 2.3 Metric Definitions
 
 | Metric | Definition |
 |---|---|
@@ -450,8 +432,7 @@ What the narrative report shows:
   cluster-bootstrap forest plot updated by the domain selector, measured fact
   cards, a per-task four-arm selector over all 48 tasks, and the
   `deepseek-flash` 12-scenario × 5-arm supplementary comparison.
-- **4. Single-step RL pipeline diagnostic:** a first-sentence boundary statement
-  that the run verifies pipeline operability only, base versus `step_1`
+- **4. Single-step RL pipeline diagnostic:** base versus `step_1`
   comparison tiles and SVG chart (`strict_pass_rate` `0/350 → 0/350`, nonzero
   partial credit `19/350 → 114/350`, mean reward `0.0081 → 0.1442`,
   unnecessary change rate `15.4% → 66.7%`), and a `software_base_0016`
@@ -476,10 +457,7 @@ Guarantees and tips:
 - stdout prints a compact sanitized JSON summary (`ok`, `views_available`,
   `sha256`, `size_bytes`, `leak_count`, `default_lang`) — never the raw output
   path. Repeated runs with identical inputs are byte-identical.
-- The RL diagnostic never reads the historical aliased P6.2 `strict_pass_rate`
-  field as a strict pass rate: it always recomputes `outcome.perfect`
-  statistics from `eval_base_episodes.jsonl` / `eval_step1_episodes.jsonl` via
-  `_recompute_p62_episode_pass_stats`.
+- The RL diagnostic recomputes `strict_pass_rate` from `outcome.perfect` across `eval_base_episodes.jsonl` / `eval_step1_episodes.jsonl` via `_recompute_p62_episode_pass_stats`.
 
 ## Scenario 8 — Troubleshooting
 
@@ -487,12 +465,12 @@ Guarantees and tips:
 |---|---|
 | `pytest -m dagmem` / `-m sure` fails instead of skipping | Intentional fail-closed behavior. Set `RECHECK_DAGMEM_BIN` / `RECHECK_SURE_BIN` to the locked binary (correct SHA-256/version) or deselect the markers with `-m "not verifiers and not dagmem and not sure"`. Zero skips are expected. |
 | `RECHECK_E_MISSING_FORMAL_SPLIT_KEY` from `frozen_suite --mode formal_blind` | `RECHECK_GRADER_SPLIT_KEY_FILE` is unset, empty, or points to a missing file. Only the independent reviewer supplies the formal key. There is no fallback to the public test key; use `--mode public_test` for developer work. |
-| Loopback HTTP gateway tests fail or hang on macOS | A restricted macOS sandbox can block loopback socket binding or access to temporary directories. Run the test outside the restricted sandbox, or run the full-stack suite on a Linux host (`work-server`). Core offline tests avoid external network access and bypass env proxies for loopback. |
+| Loopback HTTP gateway tests fail or hang on macOS | A restricted macOS sandbox can block loopback socket binding or access to temporary directories. Run the test outside the restricted sandbox, or run the full-stack suite on a Linux host. Core offline tests avoid external network access and bypass env proxies for loopback. |
 | `uv sync --frozen --offline` fails with missing cache entries | The offline sync only works when the uv cache already contains the locked wheels (`pydantic`, `jsonschema`, `pytest`, etc.). Warm the cache once with network via `uv sync --frozen --python 3.12`, or provide a populated cache, then re-run offline. Do not edit `uv.lock`/`pyproject.toml` to work around it. |
 | `recheck doctor` reports `"overall_status": "mismatch"` | A sibling repo (`verifiers`, `SURE`, `dagmem`) exists but its HEAD or cleanliness differs from the pinned expectation. Point `--verifiers-dir`/`--sure-dir`/`--dagmem-dir` at clean pinned checkouts, or run in a directory where they are absent (`ok_isolated`). |
 | `recheck doctor` reports `ok_isolated` and you expected `ok` | With no sibling repos present, `doctor` reports `ok_isolated` and exits `0`. `ok` requires all three siblings at their pinned commits. |
 | `harness.capabilities` returns `BLOCKED RECHECK_E_HARNESS_UNAVAILABLE` or `..._UNAUTHENTICATED` | The real `claude`/`codex`/`pi` CLI is missing or not logged in. Core offline flows and simulated harnesses do not need them. |
-| Leak scan reports hits in your docs or outputs | Replace raw paths/usernames/IPs/secrets with `[HOME]`, `[USER]`, `[TMP]`, `[REDACTED]`, `work-server`, `gpu-baremetal-8x3090`; never include formal keys or `.env` content. |
+| Leak scan reports hits in your docs or outputs | Replace raw paths/usernames/IPs/secrets with `[HOME]`, `[USER]`, `[TMP]`, `[REDACTED]`; never include formal keys or `.env` content. |
 | `recheck viz` shows an empty seed card for the ablation or RL datasets in standalone mode | Expected in standalone mode: pass `--evidence-dir <workspace>/evidence`, `--ablation-dir <dir>`, or the matching `--p52-dir` / `--p41-dir` / `--p62-dir` override. The card itself prints the exact command. |
 | `recheck viz` exits `1` with a leak scan error | A payload string contained a secret, raw path, username, hostname or IPv4 literal that was not redacted. Remove or sanitize the source artifact; generation fails closed and never writes an unsafe report. |
 | `pytest` shows skipped tests | The documented core command `pytest -m "not verifiers and not dagmem and not sure" -ra` must report `0 failed, 0 skipped`; skipped optional markers indicate an environment misconfiguration or stale marker usage — fail closed tests should fail if selected without artifacts. |

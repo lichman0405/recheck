@@ -2,27 +2,18 @@
 
 > **语言**：简体中文（本文件） | [English](USER_GUIDE.md) | [中文 README](../README.zh-CN.md) | [架构说明](ARCHITECTURE.zh-CN.md) | [CLI 参考](CLI_REFERENCE.zh-CN.md) | [示例](../examples/README.md)
 
-本手册面向新同事与外部使用者，按任务场景组织，命令均可直接复制运行。除特别说明外，均假设当前目录为 `recheck` 仓库根目录。
+本手册按任务场景组织，命令均可直接复制运行。除特别说明外，均假设当前目录为 `recheck` 仓库根目录。
 
-## 0. 什么可以分享，什么绝不能分享
+## 0. 产物打包与脱敏检查
 
-**可以分享：** `recheck/` 仓库本身（源码、测试、文档、示例、`uv.lock`、冻结 schema 与公开证据摘要）。核心离线安装只依赖 `pydantic`、`jsonschema`、`pytest`。
-
-**绝不能分享：**
-
-- 任何外部 `.env` 文件或含提供商密钥的 shell 历史（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 等）以及网关令牌 `RECHECK_GATEWAY_TOKEN`；
-- 正式盲测切分密钥或 `RECHECK_GRADER_SPLIT_KEY_FILE` 指向的文件——它只属于独立评审方；
-- 原始本地用户名、用户主目录绝对路径（带 home 目录前缀的路径）、IPv4 地址、主机名（统一使用 `[HOME]`、`[USER]`、`[TMP]`、`[REDACTED]`、`work-server`、`gpu-baremetal-8x3090`）或私钥；
-- 历史证据目录 `evidence/P0.1/`–`evidence/P6.2/`、`evidence/P7.1/01/` 以及 `reviews/` 下的任何文件。
-
-打包或发送任何文件前，请先运行：
+打包或分发输出产物前，检查目录中是否残留本地路径、用户名、IPv4 地址或密钥：
 
 ```bash
 uv run --offline python -m recheck.delivery.package leak-scan \
   --scan-dir <directory> --out <directory>/leak_scan.json
 ```
 
-必须得到 `"leak_count": 0, "passed": true`。
+输出需满足 `"leak_count": 0` 与 `"passed": true`；请勿打包 `.env`、API 密钥或 `RECHECK_GRADER_SPLIT_KEY_FILE` 指向的盲测密钥文件。
 
 ## 场景 1 — 首次安装、doctor、demo 与产物解读
 
@@ -41,7 +32,7 @@ uv run --offline python examples/01_custom_materials_scenario.py --json
 uv run --offline python examples/02_evaluate_custom_solver.py --json
 uv run --offline python examples/03_ledger_graph_and_handoff.py --json
 
-# 可选：生成独立离线交互式 HTML 可视化（视图 A 演示）
+# 可选：生成独立离线交互式 HTML 可视化
 uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
 ```
 
@@ -109,7 +100,7 @@ print(json.dumps({
 可直接用于对照的内置策略（`recheck.eval.POLICIES`）：`golden_control`、`always_defer`、`copy_stage1`、`query_all`、`forged_ref`、`wrong_evidence_version`。参见
 [examples/02_evaluate_custom_solver.py](../examples/02_evaluate_custom_solver.py)，其中演示了两个自定义求解器封装以及 `strict_pass_rate` 与 `mean_reward` 的并列对比。
 
-### 2.3 每个指标的含义
+### 2.3 指标定义
 
 | 指标 | 定义 |
 |---|---|
@@ -311,7 +302,7 @@ wheel 文件名 `verifiers-0.5.2.dev29-py3-none-any.whl`，SHA-256
 全栈验证：同时设置 `RECHECK_DAGMEM_BIN` 与 `RECHECK_SURE_BIN`，运行
 `.venv-full/bin/python -m pytest -ra`（预期 0 failed、0 skipped）。
 
-### 可选 GPU RL 闭环
+### 可选 GPU RL 训练
 
 ```bash
 # mock 后端（CPU/离线，验证 CLI 与链路）
@@ -357,7 +348,7 @@ uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
 - **1. 两个具体任务示例：** 交互式材料数轴（阈值 `5 MPa`、工具预算 `2`；A 改判 `accept → defer [5, 9]`，B 复核确认 `accept [8, 12] v2`，C 保持不变 `accept [6, 8] v1`；显示 Revise / Recheck & Confirm / Keep Unchanged 三类动作与预算消耗 `1 / 2`）以及 `software_var_0029` 软件依赖图（5 个 Rust 模块、4 项检查，第一阶段预算 4 / 第二阶段预算 1 / 总计 5；只有 `src/feature_0.rs` 与 `check:g0029:f0` 需要重跑，`f1 / f2 / ind` 复用第一阶段 SHA-256 回执），下方展示实测四臂结果卡片。
 - **2. 跨框架接续与租约防写回放：** 15 步泳道图（`Claude Code → 控制面 → Codex → Pi`），支持 `上一步 / 下一步 / 播放` 与关键节点跳转，右侧实时状态卡显示 `Active Owner`、`Lease Epoch`、`Budget Remaining`、`Blocked Stale Writes`（`5/5 次拒绝，0 次成功`）、`Ledger Head` 与 `Active Step Detail`。
 - **3. 受控消融：Verifiers + SURE + dagmem：** `Qwen/Qwen2.5-7B-Instruct` 48 题 × 4 臂消融（`bare`、`flat_log`、`dagmem`、`full_stack`；192 条轨迹；4 × RTX 3090；API 成本 `$0`；与公开/正式盲测 0 重叠；192/192 离线复评分一致），提供领域与指标切换、内联 SVG 横向条形图、随领域切换联动的 95% 配对聚类 Bootstrap 森林图、实测事实解读卡片、48 题单题四臂选择器，以及 `deepseek-flash` 12 情景 × 5 臂补充对照。
-- **4. 单步 RL 链路诊断：** 首句声明仅验证链路可运行；给出 base 与 `step_1` 对比指标卡与 SVG 图（严格通过率 `0/350 → 0/350`、非零部分得分 `19/350 → 114/350`、平均奖励 `0.0081 → 0.1442`、不必要改判率 `15.4% → 66.7%`），以及 `software_base_0016` 单题剖析（base `0.00` → `step_1` `0.50`）。
+- **4. 单步 RL 链路诊断：** 展示 base 与 `step_1` 对比指标卡与 SVG 图（严格通过率 `0/350 → 0/350`、非零部分得分 `19/350 → 114/350`、平均奖励 `0.0081 → 0.1442`、不必要改判率 `15.4% → 66.7%`），以及 `software_base_0016` 单题剖析（base `0.00` → `step_1` `0.50`）。
 - **5. 技术附录（`<details>`）：** 默认折叠，内含 ARIA 标签页：开源模型 192 条轨迹可搜索、可按领域过滤明细表；`deepseek-flash` 12 × 5 热力图与 180 条轨迹钻取表；60 情景确定性记忆消融；350 条 episode RL 浏览器与训练准入/谱系摘要核验表。
 
 保证与提示：
@@ -366,7 +357,7 @@ uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
 - 附录标签页支持键盘导航（`ArrowLeft`、`ArrowRight`、`Home`、`End`）；非活动面板使用 `hidden="until-found"` 并通过 `beforematch` 同步。表格为带粘性表头的响应式滚动区域。
 - 内嵌数据先脱敏再做脚本转义（`<`、`</`、`U+2028`、`U+2029`）；HTML 中不使用 `innerHTML`。生成后执行 `run_leak_scan`，若 `leak_count != 0` 则失败关闭。
 - 标准输出为紧凑脱敏 JSON 摘要（`ok`、`views_available`、`sha256`、`size_bytes`、`leak_count`、`default_lang`），绝不输出原始输出路径；相同输入重复运行字节级一致。
-- RL 诊断绝不把历史别名 P6.2 `strict_pass_rate` 字段当作严格通过率：始终通过 `_recompute_p62_episode_pass_stats` 从 `eval_base_episodes.jsonl` / `eval_step1_episodes.jsonl` 重算 `outcome.perfect` 统计。
+- RL 诊断通过 `_recompute_p62_episode_pass_stats` 从 `eval_base_episodes.jsonl` / `eval_step1_episodes.jsonl` 重新统计 `outcome.perfect` 作为 `strict_pass_rate`。
 
 ## 场景 8 — 常见问题排查
 
@@ -374,12 +365,12 @@ uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
 |---|---|
 | `pytest -m dagmem` / `-m sure` 失败而非跳过 | 这是刻意的失败关闭行为。请将 `RECHECK_DAGMEM_BIN` / `RECHECK_SURE_BIN` 指向锁定二进制（SHA-256 与版本匹配），或使用 `-m "not verifiers and not dagmem and not sure"` 取消选择。预期 0 skipped。 |
 | `frozen_suite --mode formal_blind` 报 `RECHECK_E_MISSING_FORMAL_SPLIT_KEY` | `RECHECK_GRADER_SPLIT_KEY_FILE` 未设置、为空或指向不存在的文件。正式密钥只由独立评审方提供，绝不回退到公开测试密钥；开发者请使用 `--mode public_test`。 |
-| macOS 上回环 HTTP 网关测试失败或卡住 | macOS 受限沙箱可能阻止回环套接字绑定或临时目录访问。请在受限沙箱外运行测试，或在 Linux 主机（`work-server`）上运行全栈套件。核心离线测试不访问外网，且回环测试会绕过环境代理。 |
+| macOS 上回环 HTTP 网关测试失败或卡住 | macOS 受限沙箱可能阻止回环套接字绑定或临时目录访问。请在受限沙箱外运行测试，或在 Linux 主机上运行全栈套件。核心离线测试不访问外网，且回环测试会绕过环境代理。 |
 | `uv sync --frozen --offline` 报缓存缺失 | 离线同步要求 uv 缓存中已存在锁定 wheel（`pydantic`、`jsonschema`、`pytest` 等）。可先联网执行一次 `uv sync --frozen --python 3.12` 预热缓存，或提供已填充的缓存后再离线执行；不要通过修改 `uv.lock`/`pyproject.toml` 绕过。 |
 | `recheck doctor` 显示 `"overall_status": "mismatch"` | 某个兄弟仓库（`verifiers`、`SURE`、`dagmem`）存在，但其 HEAD 或工作区清洁度不符合固定预期。请用 `--verifiers-dir`/`--sure-dir`/`--dagmem-dir` 指向干净的固定版本检出，或在没有这些仓库的目录运行（`ok_isolated`）。 |
 | `recheck doctor` 显示 `ok_isolated` 但预期是 `ok` | 未发现兄弟仓库时 `doctor` 报告 `ok_isolated` 并返回退出码 `0`；只有三个兄弟仓库都处于固定提交时才为 `ok`。 |
 | `harness.capabilities` 返回 `BLOCKED RECHECK_E_HARNESS_UNAVAILABLE` 或 `..._UNAUTHENTICATED` | 真实 `claude`/`codex`/`pi` CLI 未安装或未登录。核心离线流程与模拟 harness 不需要它们。 |
-| 泄漏扫描在你的文档或输出中报告命中 | 将原始路径/用户名/IP/密钥替换为 `[HOME]`、`[USER]`、`[TMP]`、`[REDACTED]`、`work-server`、`gpu-baremetal-8x3090`；绝不包含正式密钥或 `.env` 内容。 |
+| 泄漏扫描在你的文档或输出中报告命中 | 将原始路径/用户名/IP/密钥替换为 `[HOME]`、`[USER]`、`[TMP]`、`[REDACTED]`；绝不包含正式密钥或 `.env` 内容。 |
 | `recheck viz` 在独立模式下对消融或 RL 数据集显示空状态卡片 | 独立模式下属于预期：请传入 `--evidence-dir <workspace>/evidence`、`--ablation-dir <dir>` 或对应的 `--p52-dir` / `--p41-dir` / `--p62-dir` 覆盖目录；卡片会打印准确命令。 |
 | `recheck viz` 因泄漏扫描失败而退出码 `1` | 数据字符串中含有未脱敏的密钥、原始路径、用户名、主机名或 IPv4 字面量。请清理或脱敏源产物；生成器失败关闭，绝不写出不安全报告。 |
 | `pytest` 出现 skipped | 文档规定的核心命令 `pytest -m "not verifiers and not dagmem and not sure" -ra` 必须 `0 failed, 0 skipped`；可选标记被跳过通常意味着环境配置错误或标记用法陈旧——失败关闭测试在缺少产物时应失败而不是跳过。 |
