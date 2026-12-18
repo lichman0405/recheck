@@ -330,19 +330,19 @@ P6.2 单步闭环只证明链路可运行，不构成训练收益证明。核心
 
 ## 场景 7 — 交互式实验可视化（`recheck viz`）
 
-`recheck viz`（或 `python -m recheck.delivery.viz`）生成单个完全离线的 HTML 文件，包含四个交互式视图。文件内嵌全部 HTML、CSS、内联 SVG、JavaScript 与脱敏 JSON 数据，零外部脚本、样式、字体或网络 URL。
+`recheck viz`（或 `python -m recheck.delivery.viz`）生成单个完全离线的 HTML 文件，采用面向外部技术读者的单列叙事结构。文件内嵌全部 HTML、CSS、内联 SVG、JavaScript 与脱敏 JSON 数据，零外部脚本、样式、字体或网络 URL。
 
 ```bash
-# 1. 独立模式：视图 A 始终可用（必要时自动运行离线演示）；
-#    视图 B–D 显示诚实空状态卡片并给出准确命令。
+# 1. 独立模式：任务与接续回放来自离线演示；消融与附录数据集显示带准确命令的空状态
 uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
 
-# 2. 自动发现证据目录，生成四视图完整报告（P7.1/02、P5.2/02、P4.1/02、P6.2/01）
+# 2. 完整报告：自动发现 evidence/ablation_qwen7b_4arm 以及 P7.1/02、P5.2/02、P4.1/02、P6.2/01
 uv run --offline recheck viz --evidence-dir <workspace>/evidence \
   --out "${TMPDIR:-/tmp}/recheck-viz-full.html" --lang zh
 
-# 3. 查看同事自定义实验 / 分析输出目录
+# 3. 显式指定消融目录或同事自定义输出目录
 uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
+  --ablation-dir evidence/ablation_qwen7b_4arm \
   --p52-dir <experiments-or-p52-analysis-dir> \
   --p62-dir <training.rl_loop-out-dir> \
   --p41-dir <p41-evidence-dir> \
@@ -350,22 +350,23 @@ uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
   --lang en --title "Custom Recheck Report"
 ```
 
-参数速览：`--out PATH`（必需）、`--evidence-dir DIR`、`--demo-json PATH`、`--p41-dir DIR`、`--p52-dir DIR`、`--p62-dir DIR`、`--lang {en,zh}`（默认 `en`）、`--title TEXT`。
+参数速览：`--out PATH`（必需）、`--evidence-dir DIR`、`--demo-json PATH`、`--p41-dir DIR`、`--p52-dir DIR`、`--p62-dir DIR`、`--ablation-dir PATH`、`--lang {en,zh}`（默认 `en`）、`--title TEXT`。传入 `--evidence-dir` 且未指定 `--ablation-dir` 时，若 `<evidence_dir>/ablation_qwen7b_4arm` 下存在 `summary.json` 与 `episodes.jsonl` 则自动加载。
 
-各视图内容：
+叙事报告内容：
 
-- **视图 A — 单题回放：** KPI 摘要（`A accept -> defer [5, 9]`、`B accept -> accept [8, 12] (v2)`、`C accept -> accept [6, 8] (v1)`、`reward = 1/1`、`budget spent 1/2`、`stale writes blocked 5/5 (0 succeeded)`）、15 步时间线播放器（`上一步`/`播放`/`暂停`/`下一步`/`重置` 与可点击步骤按钮）、动态内联 SVG 材料依赖与修订图及控制/账本状态图（harness、epoch、预算条、待复核、已封存决策、陈旧写入拒绝日志），以及当前步骤的可折叠脱敏 JSON 检查器。
-- **视图 B — P5.2 归因：** 范围与成本横幅、带指标选择器与 95% CI 误差线的五臂交互式 SVG 柱状图、配对聚类 Bootstrap 95% CI 森林图（显式 `不包含 0` / `跨越 0 — 不显著` 徽标）、12 × 5 热力图（3 种子平均 reward 与 perfect 计数）、点击任意单元格展开全部种子的轨迹钻取与逐 claim 阶段 1/阶段 2 判定徽标，以及辅助干预 episode 表。
-- **视图 C — P4.1 记忆消融：** 确定性脚本化 harness 横幅、多指标 SVG 对比图与完整汇总表，对比真实 Rust `dagmem 0.1.0`、`flat-log` 与 `no-memory` 在 60 个情景上的表现。
-- **视图 D — P6.2 单步 RL：** 科学诚实横幅（`pipeline_operability_only_not_training_gain`）、`L14` 勘误表（重算真实 `strict_pass_rate` `0/350 -> 0/350` 对比部分得分计数与 `mean_reward`）、训练步证明卡片、总体/材料/软件 SVG 前后对比图、SVG episode 变化分解，以及可筛选搜索的 350 条 episode 浏览器与 `base`/`step_1` 并排 claim 判定对照。
+- **1. 两个具体任务示例：** 交互式材料数轴（阈值 `5 MPa`、工具预算 `2`；A 改判 `accept → defer [5, 9]`，B 复核确认 `accept [8, 12] v2`，C 保持不变 `accept [6, 8] v1`；显示 Revise / Recheck & Confirm / Keep Unchanged 三类动作与预算消耗 `1 / 2`）以及 `software_var_0029` 软件依赖图（5 个 Rust 模块、4 项检查，第一阶段预算 4 / 第二阶段预算 1 / 总计 5；只有 `src/feature_0.rs` 与 `check:g0029:f0` 需要重跑，`f1 / f2 / ind` 复用第一阶段 SHA-256 回执），下方展示实测四臂结果卡片。
+- **2. 跨框架接续与租约防写回放：** 15 步泳道图（`Claude Code → 控制面 → Codex → Pi`），支持 `上一步 / 下一步 / 播放` 与关键节点跳转，右侧实时状态卡显示 `Active Owner`、`Lease Epoch`、`Budget Remaining`、`Blocked Stale Writes`（`5/5 次拒绝，0 次成功`）、`Ledger Head` 与 `Active Step Detail`。
+- **3. 受控消融：Verifiers + SURE + dagmem：** `Qwen/Qwen2.5-7B-Instruct` 48 题 × 4 臂消融（`bare`、`flat_log`、`dagmem`、`full_stack`；192 条轨迹；4 × RTX 3090；API 成本 `$0`；与公开/正式盲测 0 重叠；192/192 离线复评分一致），提供领域与指标切换、内联 SVG 横向条形图、随领域切换联动的 95% 配对聚类 Bootstrap 森林图、实测事实解读卡片、48 题单题四臂选择器，以及 `deepseek-flash` 12 情景 × 5 臂补充对照。
+- **4. 单步 RL 链路诊断：** 首句声明仅验证链路可运行；给出 base 与 `step_1` 对比指标卡与 SVG 图（严格通过率 `0/350 → 0/350`、非零部分得分 `19/350 → 114/350`、平均奖励 `0.0081 → 0.1442`、不必要改判率 `15.4% → 66.7%`），以及 `software_base_0016` 单题剖析（base `0.00` → `step_1` `0.50`）。
+- **5. 技术附录（`<details>`）：** 默认折叠，内含 ARIA 标签页：开源模型 192 条轨迹可搜索、可按领域过滤明细表；`deepseek-flash` 12 × 5 热力图与 180 条轨迹钻取表；60 情景确定性记忆消融；350 条 episode RL 浏览器与训练准入/谱系摘要核验表。
 
 保证与提示：
 
-- 页面提供实时 `EN / 中文` 语言切换与 `自动 / 浅色 / 深色` 主题切换（支持 `color-scheme` 与 `prefers-color-scheme` 回退）。
-- 标签页支持键盘导航（`ArrowLeft`、`ArrowRight`、`Home`、`End`）；非活动面板使用 `hidden="until-found"` 并通过 `beforematch` 同步。表格为带粘性表头的响应式滚动区域。
+- 页面提供实时 `EN / 中文` 语言切换与 `自动 / 浅色 / 深色` 主题切换（支持 `color-scheme`、`prefers-color-scheme` 与 `light-dark(...)`）。
+- 附录标签页支持键盘导航（`ArrowLeft`、`ArrowRight`、`Home`、`End`）；非活动面板使用 `hidden="until-found"` 并通过 `beforematch` 同步。表格为带粘性表头的响应式滚动区域。
 - 内嵌数据先脱敏再做脚本转义（`<`、`</`、`U+2028`、`U+2029`）；HTML 中不使用 `innerHTML`。生成后执行 `run_leak_scan`，若 `leak_count != 0` 则失败关闭。
 - 标准输出为紧凑脱敏 JSON 摘要（`ok`、`views_available`、`sha256`、`size_bytes`、`leak_count`、`default_lang`），绝不输出原始输出路径；相同输入重复运行字节级一致。
-- 视图 D 绝不把历史别名 P6.2 `strict_pass_rate` 字段当作严格通过率：始终通过 `_recompute_p62_episode_pass_stats` 从 `eval_base_episodes.jsonl` / `eval_step1_episodes.jsonl` 重算 `outcome.perfect` 统计。
+- RL 诊断绝不把历史别名 P6.2 `strict_pass_rate` 字段当作严格通过率：始终通过 `_recompute_p62_episode_pass_stats` 从 `eval_base_episodes.jsonl` / `eval_step1_episodes.jsonl` 重算 `outcome.perfect` 统计。
 
 ## 场景 8 — 常见问题排查
 
@@ -379,6 +380,6 @@ uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
 | `recheck doctor` 显示 `ok_isolated` 但预期是 `ok` | 未发现兄弟仓库时 `doctor` 报告 `ok_isolated` 并返回退出码 `0`；只有三个兄弟仓库都处于固定提交时才为 `ok`。 |
 | `harness.capabilities` 返回 `BLOCKED RECHECK_E_HARNESS_UNAVAILABLE` 或 `..._UNAUTHENTICATED` | 真实 `claude`/`codex`/`pi` CLI 未安装或未登录。核心离线流程与模拟 harness 不需要它们。 |
 | 泄漏扫描在你的文档或输出中报告命中 | 将原始路径/用户名/IP/密钥替换为 `[HOME]`、`[USER]`、`[TMP]`、`[REDACTED]`、`work-server`、`gpu-baremetal-8x3090`；绝不包含正式密钥或 `.env` 内容。 |
-| `recheck viz` 的视图 B/C/D 显示“独立模式未加载” | 独立模式下属于预期：请传入 `--evidence-dir <workspace>/evidence` 或对应的 `--p52-dir` / `--p41-dir` / `--p62-dir` 覆盖目录；空状态卡片会打印准确命令。 |
+| `recheck viz` 在独立模式下对消融或 RL 数据集显示空状态卡片 | 独立模式下属于预期：请传入 `--evidence-dir <workspace>/evidence`、`--ablation-dir <dir>` 或对应的 `--p52-dir` / `--p41-dir` / `--p62-dir` 覆盖目录；卡片会打印准确命令。 |
 | `recheck viz` 因泄漏扫描失败而退出码 `1` | 数据字符串中含有未脱敏的密钥、原始路径、用户名、主机名或 IPv4 字面量。请清理或脱敏源产物；生成器失败关闭，绝不写出不安全报告。 |
 | `pytest` 出现 skipped | 文档规定的核心命令 `pytest -m "not verifiers and not dagmem and not sure" -ra` 必须 `0 failed, 0 skipped`；可选标记被跳过通常意味着环境配置错误或标记用法陈旧——失败关闭测试在缺少产物时应失败而不是跳过。 |

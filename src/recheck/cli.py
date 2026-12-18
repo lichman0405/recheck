@@ -299,7 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--evidence-dir",
         type=Path,
         default=None,
-        help="Root evidence directory (auto-discovers P7.1/02, P5.2/02, P4.1/02 and P6.2/01).",
+        help="Root evidence directory (auto-discovers P7.1/02, P5.2/02, P4.1/02, P6.2/01 and ablation_qwen7b_4arm).",
     )
     viz_parser.add_argument(
         "--demo-json",
@@ -310,6 +310,12 @@ def build_parser() -> argparse.ArgumentParser:
     viz_parser.add_argument("--p41-dir", type=Path, default=None, help="Override P4.1 results.json directory.")
     viz_parser.add_argument("--p52-dir", type=Path, default=None, help="Override P5.2 output directory.")
     viz_parser.add_argument("--p62-dir", type=Path, default=None, help="Override P6.2 output directory.")
+    viz_parser.add_argument(
+        "--ablation-dir",
+        type=Path,
+        default=None,
+        help="Explicit open-model 4-arm ablation directory containing summary.json and episodes.jsonl.",
+    )
     viz_parser.add_argument("--lang", choices=("en", "zh"), default="en", help="Initial display language.")
     viz_parser.add_argument("--title", default=None, help="Custom HTML title and header title.")
 
@@ -362,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
                 p41_dir=args.p41_dir,
                 p52_dir=args.p52_dir,
                 p62_dir=args.p62_dir,
+                ablation_dir=args.ablation_dir,
                 lang=args.lang,
                 title=args.title,
             )

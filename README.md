@@ -151,57 +151,73 @@ uv run --offline python -m recheck.delivery.package leak-scan \
 ### Interactive Experiment Visualizer (`recheck viz`)
 
 `recheck viz` (also `python -m recheck.delivery.viz`) generates a single-file,
-fully offline interactive HTML report with four linked views:
+fully offline interactive HTML report written for external technical readers.
+The page is a single-column narrative with a sticky section navigation bar,
+live `EN / ZH` and `Auto / Light / Dark` controls, and inline SVG charts
+rendered dynamically from the embedded payload:
 
-- **View A — Single-episode replay:** a 15-step timeline player over the
-  sanitized Stage-1 → seal → Stage-2 revocation → gateway query → grading →
-  control-plane pause / rejected paused inject / resume / realtime inject /
-  read-only review / takeover handoff / stale-write rejection / fork trace,
-  with a live inline-SVG dependency and revision diagram plus control/ledger
-  state and a sanitized JSON inspector.
-- **View B — P5.2 five-arm real-model attribution:** scope/cost banner
-  (`deepseek-flash`, temperature `0.0`, 12 scenarios × 3 seeds = 180 primary +
-  3 auxiliary episodes, `$21.49 / $45.00` hard cap, zero blind overlap),
-  interactive SVG bar chart with 95% CI whiskers, paired cluster-bootstrap 95%
-  CI forest plot (`Excludes 0` vs `Crosses 0 — inconclusive`), a 12 × 5
-  heatmap (3-seed mean reward and perfect counts), a per-cell episode trace
-  drill-down for all seeds, and the auxiliary intervention table.
-- **View C — P4.1 memory ablation:** deterministic scripted-harness comparison
-  of real Rust `dagmem 0.1.0` vs `flat-log` vs `no-memory` over 60 scenarios
-  (multi-metric chart and complete summary table).
-- **View D — P6.2 single-step RL loop and 350-scenario blind re-evaluation:**
-  scientific honesty banner (`pipeline_operability_only_not_training_gain`),
-  `L14` erratum showing the true recomputed `strict_pass_rate` (`outcome.perfect`,
-  `0/350 -> 0/350`) separately from `mean_reward` (`0.0081 -> 0.1442`),
-  training-step proofs, SVG pre/post comparison charts, episode delta
-  breakdown, and an interactive 350-episode explorer with side-by-side
-  `base` vs `step_1` claim verdicts.
+1. **Two concrete tasks** — an interactive materials number line (threshold
+   `5 MPa`, tool budget `2`; Stage 1 sealed accepts for A/B/C versus Stage 2
+   after the `inst_1` error bound widens from `±1` to `±2 MPa`: A revises to
+   `defer`, B is rechecked and confirmed with v2, C is kept unchanged with v1)
+   and a software dependency graph for `software_var_0029` (five Rust modules,
+   four checks, Stage-1 budget 4 / Stage-2 budget 1 / total 5; only
+   `src/feature_0.rs` and `check:g0029:f0` rerun, while the other checks reuse
+   their Stage-1 SHA-256 receipts) followed by the measured four-arm cards.
+2. **Cross-harness handoff and lease protection** — a 15-step swimlane replay
+   (`Claude Code → Control Plane → Codex → Pi`) with `Prev / Next / Play` and
+   key-step jump controls plus a live state card (active owner, lease epoch,
+   budget remaining, blocked stale writes `5/5 rejected, 0 succeeded`, ledger
+   head and active step detail).
+3. **Controlled ablation: Verifiers + SURE + dagmem** — the open-model
+   `Qwen/Qwen2.5-7B-Instruct` 48-task × 4-arm ablation (`bare`, `flat_log`,
+   `dagmem`, `full_stack`; 192 trajectories; 4 × RTX 3090; `$0` inference API
+   cost; 0 overlap with public/formal blind splits; 192/192 offline re-grade
+   matches) with domain and metric selectors, inline SVG horizontal bars, a
+   paired cluster-bootstrap 95% CI forest plot updated by the domain selector,
+   measured fact cards, a per-task four-arm selector over all 48 tasks, and the
+   `deepseek-flash` 12-scenario × 5-arm supplementary comparison.
+4. **Single-step RL pipeline diagnostic** — a first-sentence boundary statement
+   that the run verifies pipeline operability only, base versus `step_1`
+   comparison tiles and SVG chart (`strict_pass_rate` `0/350 → 0/350`, nonzero
+   partial-credit `19/350 → 114/350`, mean reward `0.0081 → 0.1442`,
+   unnecessary change rate `15.4% → 66.7%`), and a `software_base_0016`
+   single-task breakdown.
+5. **Technical Appendix (`<details>`)** — a collapsed appendix with an ARIA
+   `tablist` (`ArrowLeft`/`ArrowRight`/`Home`/`End`, `hidden="until-found"`
+   panels): searchable/filterable 192-trajectory table for the open-model
+   ablation, `deepseek-flash` 12 × 5 heatmap and 180-trajectory drill-down,
+   60-scenario deterministic memory ablation, and the 350-episode RL explorer
+   with the training admission/lineage proof table.
 
 ```bash
-# Standalone (View A always works: embedded offline demo; B-D show honest empty states)
+# Standalone: task and handoff replays load from the offline demo; ablation and
+# appendix datasets show honest empty states with exact commands.
 uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
 
-# Full four-view report from auto-discovered evidence directories
+# Full report: auto-discovers evidence/ablation_qwen7b_4arm together with
+# evidence/P7.1/02, P5.2/02, P4.1/02 and P6.2/01.
 uv run --offline recheck viz --evidence-dir <workspace>/evidence \
   --out "${TMPDIR:-/tmp}/recheck-viz-full.html" --lang zh
 
-# Custom colleague experiment / analysis output directories
+# Explicit ablation directory or custom colleague output directories.
 uv run --offline recheck viz --out report.html \
+  --ablation-dir evidence/ablation_qwen7b_4arm \
   --p52-dir <experiments-or-p52-analysis-dir> \
   --p62-dir <training.rl_loop-out-dir> --p41-dir <p41-evidence-dir> \
   --demo-json path/to/sanitized_example.json --lang en --title "My Report"
 ```
 
 Flags: `--out PATH` (required), `--evidence-dir DIR`, `--demo-json PATH`,
-`--p41-dir DIR`, `--p52-dir DIR`, `--p62-dir DIR`, `--lang {en,zh}`
-(default `en`), `--title TEXT`. The HTML includes a live `EN / ZH` language switcher,
-an `Auto / Light / Dark` theme toggle (`color-scheme` aware with
-`prefers-color-scheme` fallback), keyboard-accessible tabs
-(`ArrowLeft`/`ArrowRight`/`Home`/`End`, `hidden="until-found"` panels with
-`beforematch` sync), responsive scrollable tables, inline SVG charts, and
-zero-XSS DOM construction (no `innerHTML`). The embedded JSON payload is
-sanitized and script-escaped (`<`, `</`, `U+2028`/`U+2029`); generation fails
-closed if the leak scan is non-zero.
+`--p41-dir DIR`, `--p52-dir DIR`, `--p62-dir DIR`, `--ablation-dir PATH`,
+`--lang {en,zh}` (default `en`), `--title TEXT`. When `--evidence-dir` is given
+without `--ablation-dir`, `<evidence_dir>/ablation_qwen7b_4arm` is discovered
+automatically when `summary.json` and `episodes.jsonl` are present. The
+embedded JSON payload is sanitized and script-escaped (`<`, `</`,
+`U+2028`/`U+2029`); all DOM nodes are built with `createElement`/`textContent`
+(no `innerHTML`), and the HTML has zero external scripts, stylesheets, fonts or
+URLs. Generation runs `run_leak_scan` and fails closed if `leak_count != 0`;
+repeated runs with identical inputs are byte-identical.
 
 
 ## Documentation & Examples
@@ -378,6 +394,37 @@ per-split reporting. See `docs/FROZEN_EVAL_V1.md`.
 hard budget guard, frozen prompt accounting, per-arm metrics with seed
 breakdowns, paired cluster-bootstrap comparisons and auxiliary intervention
 episodes. See `docs/EXPERIMENTS_V1.md`.
+
+### Open-Model Four-Arm Ablation (Qwen2.5-7B-Instruct, 48 Tasks)
+
+`evidence/ablation_qwen7b_4arm/` records a controlled four-arm ablation on 24
+materials + 24 software tasks from the dev split (48 tasks × 4 arms = 192
+trajectories; 4 × RTX 3090; `$0` inference API cost; 0 overlap with public and
+formal blind splits; 192/192 offline re-grade matches). Arms are `bare`,
+`flat_log`, `dagmem` (real Rust `dagmem 0.1.0`) and `full_stack` (Verifiers
+gateway + SURE `parse_json_report_v3` / `check_case_conflicts` /
+`plan_fine_grained_reuse` + `dagmem`). Paired cluster-bootstrap 95% CIs use
+2,000 resamples.
+
+| Arm | Mean reward (48) | Budget violations (48) | Strict pass rate (48) | Recheck precision / recall |
+|---|---|---|---|---|
+| `bare` | `0.3037` | `33` | `0.0000` | `0.800 / 0.954` |
+| `flat_log` | `0.3804` | `26` | `0.1489` | `0.890 / 0.963` |
+| `dagmem` | `0.3679` | `35` | `0.0851` | `0.899 / 0.982` |
+| `full_stack` | `0.4716` | `2` | `0.1915` | `1.000 / 1.000` |
+
+Paired mean-reward differences (95% paired cluster-bootstrap CI):
+
+- `full_stack − bare`: `+0.1679 [+0.0967, +0.2314]`
+- `full_stack − flat_log`: `+0.0912 [+0.0214, +0.1527]`
+- `full_stack − dagmem`: `+0.1038 [+0.0580, +0.1531]`
+
+Domain breakdown: on materials (24 tasks), `dagmem − flat_log` is
+`+0.0694 [+0.0399, +0.0972]` and `full_stack` reaches mean reward `0.3559`
+with `0.0%` unnecessary change rate; on software (24 tasks), `dagmem` alone
+still triggers `35` budget violations (mean reward `0.4039`), while
+`full_stack` lowers budget violations to `2`, reaches mean reward `0.5924`,
+and strict pass rate `9/23 = 39.1%` versus `0/23` for `bare`.
 
 ### Training Admission and Data Lineage (P6.1)
 

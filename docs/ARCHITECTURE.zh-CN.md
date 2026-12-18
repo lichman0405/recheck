@@ -68,7 +68,7 @@
 
 数据自下而上流动：上层只消费不可变协议模型与账本/图原语；底层从不导入可选集成或上层实验代码。
 
-交付层还提供 `recheck.delivery.viz`（`recheck viz` / `python -m recheck.delivery.viz`）：仅依赖 Python 标准库 + 核心 `recheck`，只读加载脱敏 P7.1 示例与可选 P5.2 / P4.1 / P6.2 产物，输出单个自包含离线 HTML（内联 CSS、内联 SVG、内联 JavaScript、脱敏并脚本转义 JSON，零外部 URL）。视图 D 通过 `_recompute_p62_episode_pass_stats` 按 `outcome.perfect` 重算真实 P6.2 `strict_pass_rate`，不使用历史别名字段；若输出泄漏扫描非零则失败关闭。
+交付层还提供 `recheck.delivery.viz`（`recheck viz` / `python -m recheck.delivery.viz`）：仅依赖 Python 标准库 + 核心 `recheck`，只读加载脱敏 P7.1 示例与可选 ablation_qwen7b_4arm / P5.2 / P4.1 / P6.2 产物，输出单个自包含离线 HTML（内联 CSS、内联 SVG、内联 JavaScript、脱敏并脚本转义 JSON，零外部 URL）。视图 D 通过 `_recompute_p62_episode_pass_stats` 按 `outcome.perfect` 重算真实 P6.2 `strict_pass_rate`，不使用历史别名字段；若输出泄漏扫描非零则失败关闭。
 
 ## 2. 核心设计不变量
 

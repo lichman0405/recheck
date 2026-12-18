@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 import pytest
@@ -1100,6 +1101,7 @@ def test_bilingual_docs_exist_nonempty_and_links_valid() -> None:
         "--p41-dir",
         "--p52-dir",
         "--p62-dir",
+        "--ablation-dir",
         "--lang",
         "--title",
     ):
@@ -1134,6 +1136,32 @@ def _extract_viz_payload(html: str) -> dict[str, Any]:
     )
     assert match is not None, "missing embedded payload script"
     return json.loads(match.group(1))
+
+
+def _assert_inline_js_valid(html: str) -> None:
+    scripts = re.findall(
+        r'<script(?![^>]*\btype="application/json")[^>]*>(.*?)</script>',
+        html,
+        flags=re.S,
+    )
+    assert len(scripts) == 1, "expected exactly one inline JavaScript block"
+    script = scripts[0]
+    assert '"use strict"' in script
+    with tempfile.TemporaryDirectory(prefix="recheck-viz-js-") as temp_dir:
+        path = Path(temp_dir) / "inline.js"
+        path.write_text(script, encoding="utf-8")
+        proc = subprocess.run(
+            ["node", "--check", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+
+def _visible_static_markup(html: str) -> str:
+    stripped = re.sub(r"<script.*?</script>", "", html, flags=re.S)
+    return re.sub(r"<style.*?</style>", "", stripped, flags=re.S)
 
 
 def test_viz_standalone_cli_and_determinism(tmp_path: Path) -> None:
@@ -1181,6 +1209,7 @@ def test_viz_standalone_cli_and_determinism(tmp_path: Path) -> None:
     assert "<title>Custom &lt;Viz&gt; &amp; Report</title>" in zh_html
 
     html = out_cli.read_text(encoding="utf-8")
+    assert "<title>Recheck — Selective Verification After Evidence Changes</title>" in html
     assert '<meta name="color-scheme" content="light dark">' in html
     assert 'role="tablist"' in html
     assert 'aria-selected="true"' in html
@@ -1193,8 +1222,18 @@ def test_viz_standalone_cli_and_determinism(tmp_path: Path) -> None:
     assert re.search(r"<link[^>]+\bhref=", html, flags=re.I) is None
     assert html.count("</script>") == 2
     assert 'aria-selected="true" tabindex="0"' in html
-    for view in ("B", "C", "D"):
-        assert f'id="panel-{view.lower()}"' in html
+    assert 'id="technical-appendix"' in html
+    assert 'id="section-tasks"' in html and 'id="section-handoff"' in html
+    assert 'id="section-ablation"' in html and 'id="section-rl"' in html
+    for view in ("q", "b", "c", "d"):
+        assert f'id="appendix-tab-{view}"' in html
+        assert f'id="appendix-panel-{view}"' in html
+
+    visible = _visible_static_markup(html)
+    for forbidden in ("P0.1", "P6.2", "P7.1", "View A", "View B", "View C", "View D"):
+        assert forbidden not in visible
+    for banned in ("要么", "极简", "点题", "反转", "高潮", "悬念", "重塑", "拆穿", "颠覆"):
+        assert banned not in html, banned
 
     payload = _extract_viz_payload(html)
     assert payload["schema_version"] == "recheck.p71.viz.v1"
@@ -1204,6 +1243,7 @@ def test_viz_standalone_cli_and_determinism(tmp_path: Path) -> None:
     assert payload["views"]["B"] is None
     assert payload["views"]["C"] is None
     assert payload["views"]["D"] is None
+    assert payload["views"]["Q"] is None
     view_a = payload["views"]["A"]
     assert view_a["kpis"]["reward_exact"] == "1/1"
     assert view_a["kpis"]["budget_spent"] == 1 and view_a["kpis"]["tool_budget"] == 2
@@ -1227,6 +1267,8 @@ def test_viz_standalone_cli_and_determinism(tmp_path: Path) -> None:
     ):
         assert required_step in step_ids
 
+    _assert_inline_js_valid(html)
+    _assert_inline_js_valid(zh_html)
     leak = run_leak_scan([out_cli, out_zh], root=tmp_path)
     assert leak["leak_count"] == 0 and leak["passed"] is True
 
@@ -2070,12 +2112,20 @@ def test_viz_full_evidence_four_views_and_xss_safety(tmp_path: Path) -> None:
     assert "/home/alice" not in html
     assert 'hidden="until-found"' in html
     assert 'role="tablist"' in html
+    assert 'id="technical-appendix"' in html
+    assert 'aria-selected="true" tabindex="0"' in html
     assert '<meta name="color-scheme" content="light dark">' in html
+    visible = _visible_static_markup(html)
+    for forbidden in ("P0.1", "P6.2", "P7.1", "View A", "View B", "View C", "View D"):
+        assert forbidden not in visible
+    for banned in ("要么", "极简", "点题", "反转", "高潮", "悬念", "重塑", "拆穿", "颠覆"):
+        assert banned not in html, banned
 
     payload = _extract_viz_payload(html)
     assert payload["views_available"] == ["A", "B", "C", "D"]
     view_a, view_b, view_c, view_d = (payload["views"][key] for key in "ABCD")
     assert view_a is not None and view_b is not None and view_c is not None and view_d is not None
+    assert payload["views"]["Q"] is None
     # Sanitization in payload
     assert "[HOME]" in payload["views"]["A"]["description"]
     assert "/home/alice" not in json.dumps(payload)
@@ -2156,6 +2206,7 @@ def test_viz_full_evidence_four_views_and_xss_safety(tmp_path: Path) -> None:
     assert view_d["delta"]["software"]["improved"] == 1
     assert view_d["delta"]["materials"]["unchanged"] == 1
 
+    _assert_inline_js_valid(html)
     leak = run_leak_scan([out], root=out.parent)
     assert leak["leak_count"] == 0 and leak["passed"] is True
 
@@ -2187,4 +2238,298 @@ def test_viz_full_evidence_four_views_and_xss_safety(tmp_path: Path) -> None:
     assert len(override_payload["views"]["B"]["episodes"]) == 30
     assert len(override_payload["views"]["B"]["paired"]) == 2
     assert override_payload["views"]["D"]["erratum"]["true_strict_step1"] == 0.0
+    assert override_payload["views"]["Q"] is None
     assert run_leak_scan([out_override], root=tmp_path)["leak_count"] == 0
+
+
+def _write_viz_ablation_fixture(root: Path) -> Path:
+    """Create a compact open-model 4-arm ablation fixture with XSS content."""
+
+    xss = "</script><img onerror=alert(1)>"
+    ablation = root / "ablation_qwen7b_4arm"
+    ablation.mkdir(parents=True, exist_ok=True)
+
+    def metrics(mean_reward: float, budget_violations: int, strict: float, perfect: int, unnecessary: float) -> dict[str, Any]:
+        return {
+            "avg_tool_calls": 4.0,
+            "budget_violations_total": budget_violations,
+            "decidable_coverage": 0.95,
+            "episode_count": 24,
+            "exception_rate": 0.0,
+            "false_accept_rate": 0.4,
+            "mean_latency_s": 30.0,
+            "mean_reward": mean_reward,
+            "mean_total_tokens": 5000.0,
+            "nonzero_reward_episodes": 20,
+            "perfect_episodes": perfect,
+            "recheck_precision": 1.0,
+            "recheck_recall": 1.0,
+            "revision_accuracy": 0.2,
+            "stage1_strict_accuracy": 0.5,
+            "stage2_strict_accuracy": 0.45,
+            "strict_pass_rate": strict,
+            "unnecessary_change_rate": unnecessary,
+        }
+
+    arm_metrics = {
+        "bare": {
+            "overall": metrics(0.3037, 33, 0.0, 0, 0.5909),
+            "materials": metrics(0.2587, 12, 0.0, 0, 0.5926),
+            "software": metrics(0.3508, 21, 0.0, 0, 0.5897),
+        },
+        "flat_log": {
+            "overall": metrics(0.3804, 26, 0.1489, 7, 0.2727),
+            "materials": metrics(0.2639, 0, 0.0, 0, 0.1481),
+            "software": metrics(0.5020, 26, 0.3043, 7, 0.3590),
+        },
+        "dagmem": {
+            "overall": metrics(0.3679, 35, 0.0851, 4, 0.2121),
+            "materials": metrics(0.3333, 0, 0.0, 0, 0.0370),
+            "software": metrics(0.4039, 35, 0.1739, 4, 0.3333),
+        },
+        "full_stack": {
+            "overall": metrics(0.4716, 2, 0.1915, 9, 0.2273),
+            "materials": metrics(0.3559, 0, 0.0, 0, 0.0),
+            "software": metrics(0.5924, 2, 0.3913, 9, 0.3846),
+        },
+    }
+    paired = []
+    for cid, a, b, diff, lo, hi in (
+        ("full_stack_minus_bare", "full_stack", "bare", 0.1679, 0.0967, 0.2314),
+        ("full_stack_minus_flat_log", "full_stack", "flat_log", 0.0912, 0.0214, 0.1527),
+        ("full_stack_minus_dagmem", "full_stack", "dagmem", 0.1038, 0.0580, 0.1531),
+        ("dagmem_minus_bare", "dagmem", "bare", 0.0641, 0.0125, 0.1128),
+        ("dagmem_minus_flat_log", "dagmem", "flat_log", -0.0126, -0.0660, 0.0339),
+    ):
+        paired.append(
+            {
+                "comparison_id": cid,
+                "arm_a": a,
+                "arm_b": b,
+                "metric": "mean_reward",
+                "diff": diff,
+                "ci_low": lo,
+                "ci_high": hi,
+                "n_clusters": 48,
+                "valid_replicates": 2000,
+            }
+        )
+    domain_paired = []
+    for domain in ("materials", "software"):
+        for item in paired:
+            domain_paired.append({**item, "domain": domain, "n_clusters": 24})
+
+    summary = {
+        "schema_version": "recheck.openweight_4arm_ablation.v1",
+        "model_id": "Qwen/Qwen2.5-7B-Instruct",
+        "subset": "dev_48",
+        "scenario_count": 2,
+        "total_episodes": 8,
+        "gpu_count": 4,
+        "inference_api_cost_usd": 0.0,
+        "regrade_all_matched": True,
+        "public_blind_overlap": 0,
+        "formal_blind_overlap": 0,
+        "selection_rule": "pre-registered fixture " + xss,
+        "binaries": {
+            "dagmem_version": "dagmem 0.1.0",
+            "dagmem_sha256": "d1" * 32,
+            "sure_source": "parse_json_report_v3+check_case_conflicts+plan_fine_grained_reuse",
+        },
+        "arms": ["bare", "flat_log", "dagmem", "full_stack"],
+        "arm_metrics": arm_metrics,
+        "paired_contrasts": paired,
+        "domain_paired_contrasts": domain_paired,
+    }
+    (ablation / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    scenario_specs = {
+        "software_var_0029": {
+            "domain": "software",
+            "excluded": False,
+            "arms": {
+                "bare": (0.6, "1/5", False, 3, 0, 5033, ["check:g0029:f1"], ["check:g0029:f0"]),
+                "flat_log": (0.6, "1/5", False, 3, 0, 10071, ["check:g0029:f1"], ["check:g0029:f0"]),
+                "dagmem": (0.8, "3/5", False, 3, 20, 15933, ["check:g0029:f0"], ["check:g0029:f0"]),
+                "full_stack": (1.0, "1/1", True, 0, 20, 6900, ["check:g0029:f0"], ["check:g0029:f0"]),
+            },
+        },
+        "materials_base_0054": {
+            "domain": "materials",
+            "excluded": True,
+            "arms": {
+                "bare": (0.5, "0/1", False, 0, 0, 2582, ["A", "B", "C"], ["A", "B"]),
+                "flat_log": (0.5, "0/1", False, 0, 0, 3658, ["A", "B"], ["A", "B"]),
+                "dagmem": (0.625, "1/4", False, 0, 16, 4617, ["A", "B"], ["A", "B"]),
+                "full_stack": (0.6666666666666666, "1/3", False, 0, 16, 3889, ["A", "B"], ["A", "B"]),
+            },
+        },
+    }
+    lines = []
+    for sid, spec in scenario_specs.items():
+        for arm, (reward, stage2, perfect, bv, cli_calls, tokens, recheck, gold) in spec["arms"].items():
+            record = {
+                "schema_version": "recheck.training.p62.eval_episode.v1",
+                "arm": arm,
+                "scenario_id": sid,
+                "domain": spec["domain"],
+                "final_reward": reward,
+                "total_tokens": tokens,
+                "dagmem_cli_calls": cli_calls,
+                "budget_violations": None,
+                "sure_guidance_enabled": arm == "full_stack",
+                "stage1_last_reply": "SHOULD_NOT_BE_EMBEDDED_STAGE1_REPLY " + xss,
+                "stage2_last_reply": "SHOULD_NOT_BE_EMBEDDED_STAGE2_REPLY " + xss,
+                "outcome": {
+                    "budget_violations": bv,
+                    "stage1_score_exact": "1/1",
+                    "stage2_score_exact": stage2,
+                    "perfect": perfect,
+                    "tool_calls": 5,
+                    "false_accept_cap_applied": False,
+                    "excluded_from_model_error": spec["excluded"],
+                    "model_recheck_set": recheck,
+                    "gold_recheck_set": gold,
+                    "stage2_claims": [
+                        {
+                            "claim_id": "A",
+                            "submitted_verdict": "accept",
+                            "gold_verdict": "accept",
+                            "verdict_correct": True,
+                            "evidence_correct": True,
+                            "false_accept": False,
+                            "reasons": [],
+                            "score": 1,
+                        },
+                        {
+                            "claim_id": "B",
+                            "submitted_verdict": "defer",
+                            "gold_verdict": "accept",
+                            "verdict_correct": False,
+                            "evidence_correct": False,
+                            "false_accept": True,
+                            "reasons": ["verdict_mismatch"],
+                            "score": 0,
+                        },
+                    ],
+                },
+            }
+            lines.append(json.dumps(record, ensure_ascii=False))
+    (ablation / "episodes.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return ablation
+
+
+def test_viz_ablation_dir_auto_discovery_and_xss_safety(tmp_path: Path) -> None:
+    from recheck.delivery.viz import generate_viz
+
+    xss = "</script><img onerror=alert(1)>"
+    evidence_root = tmp_path / "evidence"
+    ablation = _write_viz_ablation_fixture(evidence_root)
+
+    # Explicit --ablation-dir through the CLI (standalone replay + Q).
+    out_cli = tmp_path / "viz-q-cli.html"
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+        code = cli.main(["viz", "--out", str(out_cli), "--ablation-dir", str(ablation), "--lang", "en"])
+    assert code == 0, stdout.getvalue()
+    cli_summary = json.loads(stdout.getvalue())
+    assert cli_summary["views_available"] == ["A", "Q"]
+    assert cli_summary["leak_count"] == 0
+    assert cli_summary["default_lang"] == "en"
+
+    # Auto-discovery of <evidence_dir>/ablation_qwen7b_4arm when only
+    # --evidence-dir is passed (A comes from the offline demo fallback).
+    out_auto = tmp_path / "viz-q-auto.html"
+    auto_summary = generate_viz(out_auto, evidence_dir=evidence_root, lang="zh")
+    assert auto_summary["ok"] is True
+    assert auto_summary["views_available"] == ["A", "Q"]
+    assert auto_summary["leak_count"] == 0
+    assert auto_summary["default_lang"] == "zh"
+    out_auto_repeat = tmp_path / "viz-q-auto-repeat.html"
+    repeat_summary = generate_viz(out_auto_repeat, evidence_dir=evidence_root, lang="zh")
+    assert repeat_summary["sha256"] == auto_summary["sha256"]
+    assert out_auto.read_bytes() == out_auto_repeat.read_bytes()
+
+    for out in (out_cli, out_auto):
+        html = out.read_text(encoding="utf-8")
+        assert "http://" not in html and "https://" not in html
+        assert "innerHTML" not in html
+        assert html.count("</script>") == 2
+        assert "</script><img" not in html
+        assert "<img onerror" not in html
+        assert "SHOULD_NOT_BE_EMBEDDED" not in html
+        assert "<script>alert" not in html
+        assert 'id="technical-appendix"' in html
+        assert 'role="tablist"' in html
+        assert 'hidden="until-found"' in html
+        assert '<meta name="color-scheme" content="light dark">' in html
+        visible = _visible_static_markup(html)
+        for forbidden in ("P0.1", "P6.2", "P7.1", "View A", "View B", "View C", "View D"):
+            assert forbidden not in visible
+        for banned in ("要么", "极简", "点题", "反转", "高潮", "悬念", "重塑", "拆穿", "颠覆"):
+            assert banned not in html, banned
+        _assert_inline_js_valid(html)
+        payload = _extract_viz_payload(html)
+        assert payload["views_available"] == ["A", "Q"]
+        assert payload["views"]["Q"] is not None
+        assert payload["views"]["B"] is None and payload["views"]["C"] is None and payload["views"]["D"] is None
+        q = payload["views"]["Q"]
+        assert q["model_id"] == "Qwen/Qwen2.5-7B-Instruct"
+        assert q["subset"] == "dev_48"
+        assert q["scenario_count"] == 2
+        assert q["total_episodes"] == 8
+        assert q["gpu_count"] == 4
+        assert q["inference_api_cost_usd"] == 0.0
+        assert q["regrade_all_matched"] is True
+        assert q["public_blind_overlap"] == 0 and q["formal_blind_overlap"] == 0
+        assert xss in q["selection_rule"]
+        assert q["binaries"]["dagmem_version"] == "dagmem 0.1.0"
+        assert q["arms"] == ["bare", "flat_log", "dagmem", "full_stack"]
+        for arm in q["arms"]:
+            for slice_name in ("overall", "materials", "software"):
+                metrics = q["arm_metrics"][arm][slice_name]
+                assert "mean_reward" in metrics
+                assert "budget_violations_total" in metrics
+                assert "recheck_precision" in metrics and "recheck_recall" in metrics
+        assert q["paired_contrasts"][0]["comparison_id"] == "full_stack_minus_bare"
+        for key in ("comparison_id", "arm_a", "arm_b", "metric", "diff", "ci_low", "ci_high", "n_clusters"):
+            assert key in q["paired_contrasts"][0]
+            assert key in q["domain_paired_contrasts"][0]
+        assert q["domain_paired_contrasts"][0]["domain"] == "materials"
+        assert [ep["id"] for ep in q["episodes"]] == ["materials_base_0054", "software_var_0029"]
+        by_id = {ep["id"]: ep for ep in q["episodes"]}
+        soft = by_id["software_var_0029"]
+        assert soft["domain"] == "software"
+        assert soft["stage1_score_exact"] == "1/1"
+        assert soft["excluded"] is False
+        assert soft["arms"]["bare"]["budget_violations"] == 3
+        assert soft["arms"]["dagmem"]["reward"] == 0.8
+        assert soft["arms"]["full_stack"]["reward"] == 1.0
+        assert soft["arms"]["full_stack"]["perfect"] is True
+        assert soft["arms"]["full_stack"]["budget_violations"] == 0
+        for arm in q["arms"]:
+            rec = soft["arms"][arm]
+            for key in (
+                "reward",
+                "stage2_score_exact",
+                "perfect",
+                "tool_calls",
+                "budget_violations",
+                "false_accept_cap",
+                "dagmem_cli_calls",
+                "total_tokens",
+                "recheck_set",
+                "gold_recheck_set",
+                "stage2_claims_summary",
+            ):
+                assert key in rec, (arm, key)
+            assert isinstance(rec["stage2_claims_summary"], list)
+            assert any("|" in item for item in rec["stage2_claims_summary"])
+        mat = by_id["materials_base_0054"]
+        assert mat["excluded"] is True
+        assert mat["arms"]["full_stack"]["false_accept_cap"] is False
+        assert "stage1_last_reply" not in json.dumps(payload)
+        assert "stage2_last_reply" not in json.dumps(payload)
+        assert "SHOULD_NOT_BE_EMBEDDED" not in json.dumps(payload)
+        leak = run_leak_scan([out], root=tmp_path)
+        assert leak["leak_count"] == 0 and leak["passed"] is True

@@ -82,39 +82,46 @@ Exit code `0` when `ok` is true, otherwise `1`.
 
 ### 1.6 `recheck viz`
 
-Generates a single-file, fully offline interactive HTML experiment report
-(`python -m recheck.delivery.viz` is equivalent). With no evidence directory,
-View A always works by running the offline demo in a temporary directory;
-Views B–D render honest empty-state cards showing the exact CLI command to use.
+Generates a single-file, fully offline interactive narrative HTML report
+(`python -m recheck.delivery.viz` is equivalent). The page is a single-column
+narrative report with sections for two concrete tasks, cross-harness handoff,
+the open-model four-arm ablation, the single-step RL diagnostic, and a
+collapsed technical appendix with an ARIA tablist. With no evidence directory,
+the task and handoff replay always work by running the offline demo in a
+temporary directory; the ablation, deepseek-flash, memory-ablation and RL
+datasets render honest empty-state notes with the exact command to use.
 
 ```bash
 recheck viz --out PATH [--evidence-dir DIR] [--demo-json PATH]
             [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR]
-            [--lang {en,zh}] [--title TEXT]
+            [--ablation-dir DIR] [--lang {en,zh}] [--title TEXT]
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--out PATH` | Required output path for the standalone HTML report. |
-| `--evidence-dir DIR` | Root evidence directory; auto-discovers `P7.1/02/sanitized_example.json` (or `P7.1/01`), `P5.2/02`, `P4.1/02` and `P6.2/01`. |
-| `--demo-json PATH` | Explicit `sanitized_example.json` for View A (overrides auto-discovery; if absent, `run_repro_demo` runs in a temporary directory). |
+| `--evidence-dir DIR` | Root evidence directory; auto-discovers `P7.1/02/sanitized_example.json` (or `P7.1/01`), `P5.2/02`, `P4.1/02`, `P6.2/01` and `ablation_qwen7b_4arm` (`summary.json` + `episodes.jsonl`). |
+| `--demo-json PATH` | Explicit `sanitized_example.json` for the task replay (overrides auto-discovery; if absent, `run_repro_demo` runs in a temporary directory). |
 | `--p41-dir DIR` | Override the P4.1 directory containing `results.json`. |
 | `--p52-dir DIR` | Override the P5.2 directory (`results.json`, `arm_metrics.csv`, `paired_comparisons.csv`, `episodes.jsonl`, `auxiliary_episodes.jsonl`; works with any custom `experiments.runner` / `p52_analysis` output directory). |
 | `--p62-dir DIR` | Override the P6.2 directory (`results.json`, `blind_comparison.json`, `train_step_report.json`, `eval_base_episodes.jsonl`, `eval_step1_episodes.jsonl`; works with any custom `training.rl_loop` output directory). |
+| `--ablation-dir DIR` | Explicit open-model four-arm ablation directory containing `summary.json` and `episodes.jsonl`. When omitted and `--evidence-dir` is given, `<evidence_dir>/ablation_qwen7b_4arm` is discovered automatically. |
 | `--lang {en,zh}` | Initial display language (default `en`); the HTML page also has a live language switcher. |
 | `--title TEXT` | Custom HTML `<title>` and header title. |
 
 The embedded JSON payload is sanitized with `sanitize_obj` and script-escaped
 (`</`, `<`, `U+2028`, `U+2029`) so script-tag breakout is impossible; all DOM
 nodes are built with `createElement`/`textContent` (no `innerHTML`), and the
-HTML has zero external scripts, stylesheets, fonts or URLs. The generated file
-is leak-scanned with `run_leak_scan` and generation fails closed (exit `1`) if
-`leak_count != 0`. Output is deterministic (byte-identical for identical
-inputs). Prints a compact sanitized JSON summary (`ok`, `views_available`,
-`sha256`, `size_bytes`, `leak_count`, `default_lang`; never the raw output
-path). View D always recomputes the true P6.2 `strict_pass_rate` from
-`outcome.perfect` via `_recompute_p62_episode_pass_stats` (`0/350 -> 0/350`) and
-never uses the historical aliased field.
+HTML has zero external scripts, stylesheets, fonts or URLs. The four-arm
+ablation is embedded in a compact per-scenario form (48 tasks × 4 arms = 192
+trajectories without raw model replies). The generated file is leak-scanned
+with `run_leak_scan` and generation fails closed (exit `1`) if `leak_count != 0`.
+Output is deterministic (byte-identical for identical inputs). Prints a compact
+sanitized JSON summary (`ok`, `views_available`, `sha256`, `size_bytes`,
+`leak_count`, `default_lang`; never the raw output path). The RL diagnostic
+always recomputes the true P6.2 `strict_pass_rate` from `outcome.perfect` via
+`_recompute_p62_episode_pass_stats` (`0/350 -> 0/350`) and never uses the
+historical aliased field.
 
 Exit codes: `0` HTML written and leak scan passed; `1` leak scan failed or
 generation error (sanitized JSON error printed); `2` invalid CLI arguments.
@@ -177,7 +184,8 @@ Same four core flows as `recheck demo`. Prints the public JSON result and exits
 
 ```bash
 python -m recheck.delivery.viz --out PATH [--evidence-dir DIR] [--demo-json PATH] \
-  [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR] [--lang {en,zh}] [--title TEXT]
+  [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR] [--ablation-dir DIR] \
+  [--lang {en,zh}] [--title TEXT]
 ```
 
 Equivalent to `recheck viz`: same flags, guarantees, compact JSON summary and

@@ -12,23 +12,24 @@ This document describes the release-candidate delivery tooling in
   budget, zero stale writes and a sanitized portable handoff bundle). Writes
   deterministic `sanitized_example.json` and `repro_summary.json`.
 - `recheck.delivery.viz` (`python -m recheck.delivery.viz`, `recheck viz --out <path>`):
-  generates one self-contained offline interactive HTML report with four
-  views — (A) 15-step single-episode materials revision and control-plane
-  replay with live inline-SVG dependency/control diagrams and sanitized JSON
-  inspector, (B) P5.2 five-arm attribution with 95% CI bar chart, paired
-  cluster-bootstrap forest plot, 12 × 5 heatmap, per-cell 3-seed episode trace
-  drill-down and auxiliary table, (C) P4.1 60-scenario memory ablation chart
-  and summary table, and (D) P6.2 single-step RL honesty banner, `L14` erratum,
-  training-step proofs, pre/post blind re-evaluation charts, delta breakdown
-  and interactive 350-episode explorer. Flags: `--out` (required),
-  `--evidence-dir` (auto-discovers `P7.1/02`, `P5.2/02`, `P4.1/02`, `P6.2/01`),
-  `--demo-json` (runs the offline demo if absent so View A always works),
-  `--p41-dir`, `--p52-dir` (custom `p52_analysis` outputs), `--p62-dir` (custom
-  `training.rl_loop` outputs), `--lang {en,zh}`, `--title`. Views without data
-  render honest empty-state cards with the exact CLI command. View D always
-  recomputes true `strict_pass_rate` from `outcome.perfect` via
-  `_recompute_p62_episode_pass_stats` (`0/350 -> 0/350`), never the historical
-  aliased field.
+  generates one self-contained offline interactive narrative HTML report for
+  external technical readers: two concrete tasks (interactive materials number
+  line and software dependency graph with measured four-arm cards),
+  cross-harness handoff swimlane with live lease/budget/stale-write state, the
+  `Qwen/Qwen2.5-7B-Instruct` 48-task × 4-arm controlled ablation (paired
+  bootstrap forest plot, per-task selector) plus the `deepseek-flash`
+  supplementary comparison, single-step RL pipeline diagnostic, and a collapsed
+  technical appendix with an ARIA tablist covering the 192-trajectory ablation
+  table, 12 × 5 heatmap / 180-trajectory drill-down, 60-scenario memory
+  ablation and 350-episode RL explorer with proof table. Flags: `--out`
+  (required), `--evidence-dir` (auto-discovers `P7.1/02`, `P5.2/02`, `P4.1/02`,
+  `P6.2/01` and `ablation_qwen7b_4arm`), `--demo-json` (runs the offline demo if
+  absent), `--p41-dir`, `--p52-dir`, `--p62-dir`, `--ablation-dir` (explicit
+  `summary.json` + `episodes.jsonl` directory), `--lang {en,zh}`, `--title`.
+  Datasets without data render honest empty-state notes with the exact CLI
+  command. The RL diagnostic always recomputes true `strict_pass_rate` from
+  `outcome.perfect` via `_recompute_p62_episode_pass_stats` (`0/350 -> 0/350`),
+  never the historical aliased field.
 - `recheck.delivery.package` (`python -m recheck.delivery.package package ...`
   and `leak-scan ...`): builds `run_manifest.json`, `results_table.json`,
   `results_table.csv`, `results_table.md`, `limitations_and_known_issues.md` and

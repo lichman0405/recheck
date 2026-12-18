@@ -68,26 +68,27 @@ recheck demo --out-dir DIR
 
 ### 1.6 `recheck viz`
 
-生成单文件、完全离线的交互式 HTML 实验报告（等价于 `python -m recheck.delivery.viz`）。未提供证据目录时，视图 A 会自动在临时目录运行离线演示并始终可用；视图 B–D 显示诚实的空状态卡片并给出准确 CLI 命令。
+生成单文件、完全离线的交互式叙事 HTML 报告（等价于 `python -m recheck.delivery.viz`）。页面采用单列叙事结构，依次展示两个具体任务示例、跨框架接续回放、开源模型四臂消融、单步 RL 链路诊断，以及底部可折叠技术附录（内含 ARIA 标签页）；未提供证据目录时，任务与接续回放通过临时目录运行离线演示而始终可用，消融、deepseek-flash、记忆消融与 RL 数据集显示带准确命令的空状态说明。
 
 ```bash
 recheck viz --out PATH [--evidence-dir DIR] [--demo-json PATH]
             [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR]
-            [--lang {en,zh}] [--title TEXT]
+            [--ablation-dir DIR] [--lang {en,zh}] [--title TEXT]
 ```
 
 | 参数 | 含义 |
 |---|---|
 | `--out PATH` | 必需的独立 HTML 报告输出路径。 |
-| `--evidence-dir DIR` | 证据根目录；自动发现 `P7.1/02/sanitized_example.json`（或 `P7.1/01`）、`P5.2/02`、`P4.1/02` 与 `P6.2/01`。 |
-| `--demo-json PATH` | 视图 A 显式指定的 `sanitized_example.json`（覆盖自动发现；若不存在则在临时目录运行 `run_repro_demo`）。 |
+| `--evidence-dir DIR` | 证据根目录；自动发现 `P7.1/02/sanitized_example.json`（或 `P7.1/01`）、`P5.2/02`、`P4.1/02`、`P6.2/01` 与 `ablation_qwen7b_4arm`（`summary.json` + `episodes.jsonl`）。 |
+| `--demo-json PATH` | 任务回放显式指定的 `sanitized_example.json`（覆盖自动发现；若不存在则在临时目录运行 `run_repro_demo`）。 |
 | `--p41-dir DIR` | 覆盖包含 `results.json` 的 P4.1 目录。 |
 | `--p52-dir DIR` | 覆盖 P5.2 目录（`results.json`、`arm_metrics.csv`、`paired_comparisons.csv`、`episodes.jsonl`、`auxiliary_episodes.jsonl`；适用于任意自定义 `experiments.runner` / `p52_analysis` 输出目录）。 |
 | `--p62-dir DIR` | 覆盖 P6.2 目录（`results.json`、`blind_comparison.json`、`train_step_report.json`、`eval_base_episodes.jsonl`、`eval_step1_episodes.jsonl`；适用于任意自定义 `training.rl_loop` 输出目录）。 |
+| `--ablation-dir DIR` | 显式指定开源模型四臂消融目录（包含 `summary.json` 与 `episodes.jsonl`）。未指定且传入 `--evidence-dir` 时，自动发现 `<evidence_dir>/ablation_qwen7b_4arm`。 |
 | `--lang {en,zh}` | 初始显示语言（默认 `en`）；HTML 页面同时提供实时语言切换。 |
 | `--title TEXT` | 自定义 HTML `<title>` 与页头标题。 |
 
-内嵌 JSON 数据先经 `sanitize_obj` 脱敏再做脚本转义（`</`、`<`、`U+2028`、`U+2029`），从数学上杜绝 script 标签逃逸；所有 DOM 节点均通过 `createElement`/`textContent` 构建（不使用 `innerHTML`），HTML 中零外部脚本、样式、字体或 URL。生成后使用 `run_leak_scan` 扫描；若 `leak_count != 0` 则失败关闭（退出码 `1`）。相同输入重复运行字节级完全一致。标准输出为紧凑脱敏 JSON 摘要（`ok`、`views_available`、`sha256`、`size_bytes`、`leak_count`、`default_lang`；绝不输出原始输出路径）。视图 D 始终通过 `_recompute_p62_episode_pass_stats` 按 `outcome.perfect` 重算真实 P6.2 `strict_pass_rate`（`0/350 -> 0/350`），绝不使用历史别名字段。
+内嵌 JSON 数据先经 `sanitize_obj` 脱敏再做脚本转义（`</`、`<`、`U+2028`、`U+2029`），从数学上杜绝 script 标签逃逸；所有 DOM 节点均通过 `createElement`/`textContent` 构建（不使用 `innerHTML`），HTML 中零外部脚本、样式、字体或 URL。四臂消融以紧凑的按题分组形式嵌入（48 题 × 4 臂 = 192 条轨迹，不含原始模型回复文本）。生成后使用 `run_leak_scan` 扫描；若 `leak_count != 0` 则失败关闭（退出码 `1`）。相同输入重复运行字节级完全一致。标准输出为紧凑脱敏 JSON 摘要（`ok`、`views_available`、`sha256`、`size_bytes`、`leak_count`、`default_lang`；绝不输出原始输出路径）。RL 诊断始终通过 `_recompute_p62_episode_pass_stats` 按 `outcome.perfect` 重算真实 P6.2 `strict_pass_rate`（`0/350 -> 0/350`），绝不使用历史别名字段。
 
 退出码：`0` HTML 写出且泄漏扫描通过；`1` 泄漏扫描失败或生成错误（输出脱敏 JSON 错误）；`2` 非法 CLI 参数。
 
@@ -143,7 +144,8 @@ python -m recheck.delivery.repro_demo --out-dir DIR
 
 ```bash
 python -m recheck.delivery.viz --out PATH [--evidence-dir DIR] [--demo-json PATH] \
-  [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR] [--lang {en,zh}] [--title TEXT]
+  [--p41-dir DIR] [--p52-dir DIR] [--p62-dir DIR] [--ablation-dir DIR] \
+  [--lang {en,zh}] [--title TEXT]
 ```
 
 等价于 `recheck viz`：参数、保证、紧凑 JSON 摘要与退出码完全一致。可导入辅助函数：`from recheck.delivery import generate_viz`。

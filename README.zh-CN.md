@@ -78,29 +78,31 @@ uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
 
 ### 交互式实验可视化（`recheck viz`）
 
-`recheck viz`（也可通过 `python -m recheck.delivery.viz` 调用）生成单个完全离线的交互式 HTML 报告，包含四个联动视图：
+`recheck viz`（也可通过 `python -m recheck.delivery.viz` 调用）生成面向外部技术读者的单文件、完全离线交互式 HTML 报告。页面采用单列叙事结构，顶部为粘性章节导航，提供实时 `EN / 中文` 与 `自动 / 浅色 / 深色` 切换，所有内联 SVG 图表均由内嵌数据动态渲染：
 
-- **视图 A — 单题回放：** 覆盖 Stage-1 公开视图 → 提交与黄金集合 → 封存 → Stage-2 撤销 → 受控网关查询 → 第二阶段提交与评分 → 控制面暂停/暂停期注入拒绝/恢复/实时注入/只读审阅/接管 Claude→Codex 与交接包/陈旧写入拒绝/分叉 Pi 分支的 15 步时间线播放器，配动态内联 SVG 依赖与修订图、控制面/账本状态面板以及当前步骤的脱敏 JSON 检查器。
-- **视图 B — P5.2 五臂真实模型归因：** 范围与成本横幅（`deepseek-flash`、温度 `0.0`、12 情景 × 3 种子 = 180 条主实验 + 3 条辅助 episode、成本 `$21.49 / $45.00` 硬上限、0 盲测重叠）、带 95% CI 误差线的交互式 SVG 柱状图、配对聚类 bootstrap 95% CI 森林图（显式标注 `不包含 0` / `跨越 0 — 不显著`）、12 × 5 热力图（3 种子平均 reward 与 perfect 计数）、点击任意单元格展开全部种子的轨迹钻取，以及辅助干预 episode 表。
-- **视图 C — P4.1 记忆消融：** 确定性脚本化 harness 下真实 Rust `dagmem 0.1.0` 对比 `flat-log` 与 `no-memory` 的 60 情景多指标对比图与完整汇总表（非 LLM 学习结论）。
-- **视图 D — P6.2 单步 RL 闭环与 350 情景盲测重评：** 科学诚实横幅（`pipeline_operability_only_not_training_gain`）、`L14` 勘误卡片（按 `outcome.perfect` 重算的真实 `strict_pass_rate` `0/350 -> 0/350`，与 `mean_reward` `0.0081 -> 0.1442` 明确分离）、训练步证明、SVG 前后对比图、episode 变化分解，以及可筛选搜索的 350 条 episode 浏览器和 `base` 与 `step_1` 并排 claim 判定对照。
+1. **两个具体任务示例** — 交互式材料数轴（阈值 `5 MPa`、工具预算 `2`；第一阶段 A/B/C 封存为 accept，第二阶段 `inst_1` 误差界由 `±1` 扩大到 `±2 MPa` 后：A 改判为 `defer`，B 用 v2 复核确认，C 保持 v1 不变）与 `software_var_0029` 的软件依赖图（5 个 Rust 模块、4 项检查，第一阶段预算 4 / 第二阶段预算 1 / 总计 5；只有 `src/feature_0.rs` 与 `check:g0029:f0` 需要重跑，其余检查复用第一阶段 SHA-256 回执），下方展示该题实测四臂结果卡片。
+2. **跨框架接续与租约防写回放** — 15 步泳道图（`Claude Code → 控制面 → Codex → Pi`），支持 `上一步 / 下一步 / 播放` 与关键节点跳转，右侧实时状态卡显示当前所有者、租约 epoch、剩余预算、已拦截陈旧写入 `5/5 次拒绝，0 次成功`、账本头与当前步骤详情。
+3. **受控消融：Verifiers + SURE + dagmem** — 开源模型 `Qwen/Qwen2.5-7B-Instruct` 48 题 × 4 臂消融（`bare`、`flat_log`、`dagmem`、`full_stack`；192 条轨迹；4 × RTX 3090；API 成本 `$0`；与公开/正式盲测 0 重叠；192/192 离线复评分一致），提供领域与指标切换、内联 SVG 横向条形图、随领域切换联动的 95% 配对聚类 Bootstrap 森林图、实测事实解读卡片、48 题单题四臂选择器，以及 `deepseek-flash` 12 情景 × 5 臂补充对照。
+4. **单步 RL 链路诊断** — 首句明确声明该实验仅验证链路可运行，给出 base 与 `step_1` 对比指标卡与 SVG 图（严格通过率 `0/350 → 0/350`、非零部分得分 `19/350 → 114/350`、平均奖励 `0.0081 → 0.1442`、不必要改判率 `15.4% → 66.7%`），以及 `software_base_0016` 单题剖析。
+5. **技术附录（`<details>`）** — 默认折叠的附录，内部使用 ARIA `tablist`（`ArrowLeft`/`ArrowRight`/`Home`/`End`，非活动面板 `hidden="until-found"`）：开源模型 192 条轨迹可搜索、可按领域过滤明细表；`deepseek-flash` 12 × 5 热力图与 180 条轨迹钻取表；60 情景确定性记忆消融；350 条 episode RL 浏览器及训练准入/谱系摘要核验表。
 
 ```bash
-# 独立模式（视图 A 始终可用：自动运行离线演示；B–D 显示诚实的空状态卡片）
+# 独立模式：任务与接续回放来自离线演示；消融与附录数据集显示带准确命令的空状态。
 uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz.html"
 
-# 自动发现证据目录，生成四视图完整报告
+# 完整报告：自动发现 evidence/ablation_qwen7b_4arm 与 P7.1/02、P5.2/02、P4.1/02、P6.2/01
 uv run --offline recheck viz --evidence-dir <workspace>/evidence \
   --out "${TMPDIR:-/tmp}/recheck-viz-full.html" --lang zh
 
-# 查看同事自定义实验 / 分析输出目录
+# 显式指定消融目录或同事自定义输出目录
 uv run --offline recheck viz --out report.html \
+  --ablation-dir evidence/ablation_qwen7b_4arm \
   --p52-dir <experiments-or-p52-analysis-dir> \
   --p62-dir <training.rl_loop-out-dir> --p41-dir <p41-evidence-dir> \
   --demo-json path/to/sanitized_example.json --lang en --title "My Report"
 ```
 
-参数：`--out PATH`（必需）、`--evidence-dir DIR`、`--demo-json PATH`、`--p41-dir DIR`、`--p52-dir DIR`、`--p62-dir DIR`、`--lang {en,zh}`（默认 `en`）、`--title TEXT`。页面内置实时 `EN / 中文` 切换、`自动 / 浅色 / 深色` 主题切换（支持 `color-scheme` 与 `prefers-color-scheme` 回退）、可键盘导航的标签页（`ArrowLeft`/`ArrowRight`/`Home`/`End`，非活动面板 `hidden="until-found"` 并通过 `beforematch` 同步）、响应式可滚动表格、内联 SVG 图表，以及零 XSS 的 DOM 构建（不使用 `innerHTML`）。内嵌 JSON 先脱敏再做脚本转义（`<`、`</`、`U+2028`/`U+2029`）；若泄漏扫描命中则失败关闭。
+参数：`--out PATH`（必需）、`--evidence-dir DIR`、`--demo-json PATH`、`--p41-dir DIR`、`--p52-dir DIR`、`--p62-dir DIR`、`--ablation-dir PATH`、`--lang {en,zh}`（默认 `en`）、`--title TEXT`。传入 `--evidence-dir` 且未指定 `--ablation-dir` 时，若 `<evidence_dir>/ablation_qwen7b_4arm` 下存在 `summary.json` 与 `episodes.jsonl` 则自动加载。内嵌 JSON 先脱敏再做脚本转义（`<`、`</`、`U+2028`/`U+2029`）；全部 DOM 节点通过 `createElement`/`textContent` 构建（不使用 `innerHTML`），HTML 中零外部脚本、样式、字体或 URL。生成后执行 `run_leak_scan`，`leak_count != 0` 时失败关闭；相同输入重复运行字节级一致。
 
 ## 文档与示例导航
 
@@ -162,8 +164,28 @@ RECHECK_DAGMEM_BIN=<dagmem-binary> RECHECK_SURE_BIN=<sure-binary> \
 - **P0–P4**：协议与黄金样例、事件账本与故障恢复、依赖图与证据修订、材料环境与独立裁判、Verifiers 原生运行、接管控制与可移植快照、三种真实 harness 联调、真实 dagmem 投影与消融、SURE 软件任务均已在 `work-server`（Linux）及 macOS 隔离核心环境中经过独立复验。
 - **P5.1 冻结评测**：1,800 情景双域冻结池、60/20/20 切分隔离、独立软件参考 oracle、反作弊策略与封顶判据全部通过；评审端使用正式私钥盲测材料 96 组/192 情景、软件 82 组/164 情景，零泄漏。
 - **P5.2 真实模型实验与归因**：仅覆盖单一模型 `deepseek-flash`（temperature 0.0，固定随机种子 `[101, 202, 303]`）在 12 个 dev 情景上的 180 条主实验轨迹 + 3 条辅助干预轨迹（共 183 条，366 次模型调用）。五个实验臂的成本合计 `$21.491483`（低于 `$45` 硬停止上限）。部分对比的置信区间包含 0（例如 dagmem 减 flat-log 的 `episode_reward` 差值为 `0.02430555555555558`，95% CI `[0.0, 0.055642361111110664]`），因此**不据此对其它模型或 harness 宣称 dagmem 优于 flat-log**。该证据是单一模型、小规模、离线可重算的受控观测（10 份重算表与归档逐字节一致）。
+- **Qwen2.5-7B-Instruct 48 题 × 4 臂受控消融**：`full_stack` 平均奖励 `0.4716`，高于 `bare`（`0.3037`，差值 `+0.1679 [+0.0967, +0.2314]`）、`flat_log`（`0.3804`，`+0.0912 [+0.0214, +0.1527]`）与 `dagmem`（`0.3679`，`+0.1038 [+0.0580, +0.1531]`）；预算违规从 `33 / 26 / 35` 降至 `2`，复核精确率与召回率均达 `1.000`。
 - **P6.1 训练准入与数据血缘**：19 项准入与隔离检查、血缘撤销传播与发布门禁通过，正式盲测私钥切分与 18 项对抗反例全部通过。
 - **P6.2 单步 RL 闭环**：在 `gpu-baremetal-8x3090` 上使用 4 块 RTX 3090（PyTorch DDP，`gpu-baremetal-8x3090` 共 8 块），执行 1 个真实优化步：`grad_global_norm = 0.4254595641089658` 且全有限，15.4 亿参数摘要 `84991773 -> 4aaf978f` 并在磁盘重载后逐字节一致；716 条轨迹离线重评分 0 差异。**该结果仅证明训练闭环可运行，不证明训练收益**（`single_step_claim_scope = "pipeline_operability_only_not_training_gain"`）。4 个准入训练组中有 3 个奖励方差为 0。
+
+### Qwen2.5-7B-Instruct 48 题 × 4 臂消融
+
+`evidence/ablation_qwen7b_4arm/` 归档了在 dev 切分上选取 24 道材料 + 24 道软件题（共 48 题 × 4 臂 = 192 条轨迹；4 × RTX 3090；推理 API 成本 `$0`；与公开盲测及正式私钥盲测均 0 重叠；192/192 离线复评分一致）的受控四臂消融。实验臂为 `bare`、`flat_log`、`dagmem`（真实 Rust `dagmem 0.1.0`）与 `full_stack`（Verifiers 网关 + SURE `parse_json_report_v3` / `check_case_conflicts` / `plan_fine_grained_reuse` + `dagmem`）。配对聚类 Bootstrap 95% CI 使用 2,000 次重采样。
+
+| 实验臂 | 平均奖励（48 题） | 预算违规数（48 题） | 严格通过率（48 题） | 复核精确率 / 召回率 |
+|---|---|---|---|---|
+| `bare` | `0.3037` | `33` | `0.0000` | `0.800 / 0.954` |
+| `flat_log` | `0.3804` | `26` | `0.1489` | `0.890 / 0.963` |
+| `dagmem` | `0.3679` | `35` | `0.0851` | `0.899 / 0.982` |
+| `full_stack` | `0.4716` | `2` | `0.1915` | `1.000 / 1.000` |
+
+配对平均奖励差值（95% 配对聚类 Bootstrap 置信区间）：
+
+- `full_stack − bare`：`+0.1679 [+0.0967, +0.2314]`
+- `full_stack − flat_log`：`+0.0912 [+0.0214, +0.1527]`
+- `full_stack − dagmem`：`+0.1038 [+0.0580, +0.1531]`
+
+分域拆解：材料域（24 题）中，`dagmem − flat_log` 为 `+0.0694 [+0.0399, +0.0972]`，`full_stack` 平均奖励达 `0.3559`、不必要改判率为 `0.0%`；软件域（24 题）中，单用 `dagmem` 仍触发 `35` 次预算违规（平均奖励 `0.4039`），叠加 Verifiers 网关与 SURE 内容指纹细粒度复用后，预算违规降至 `2` 次，平均奖励升至 `0.5924`，严格通过率 `9/23 = 39.1%`（`bare` 为 `0/23`）。
 
 ### P6.2 指标勘误：`strict_pass_rate` 与 `mean_reward` 的区别
 

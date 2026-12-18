@@ -1,19 +1,22 @@
-"""P7.1 built-in offline single-file interactive experiment visualizer.
+"""P7.1 built-in offline single-file interactive narrative report generator.
 
 Pure Python standard library + core ``recheck`` modules only. Generates one
 fully self-contained HTML file (no external scripts, stylesheets, fonts or
-network calls) with four interactive views:
+network calls) laid out as a single-column narrative with five sections and a
+collapsible technical appendix:
 
-* View A — single-episode replay from the sanitized P7.1 example
-  (materials A/B/C revision + cross-harness control handoff);
-* View B — P5.2 five-arm real-model experiment, paired bootstrap forest plot,
-  12 x 5 heatmap and episode trace drill-down;
-* View C — P4.1 60-scenario deterministic memory ablation;
-* View D — P6.2 single-step RL loop and 350-scenario blind re-evaluation with
-  the true recomputed ``strict_pass_rate`` (``outcome.perfect``).
+* tasks — materials interval revision and software dependency reuse;
+* handoff — cross-harness control replay with lease protection;
+* ablation — open-model (Qwen2.5-7B-Instruct) four-arm controlled ablation plus
+  the deepseek-flash cross-harness comparison;
+* RL diagnostic — single-step RL pipeline check and 350-scenario blind re-score;
+* appendix — searchable full datasets and data provenance.
 
-The embedded JSON payload is sanitized and escaped so ``</script>`` breakout
-is impossible; the generated file is leak-scanned and fails closed on any hit.
+Views are encoded as ``A`` (task replay), ``B`` (deepseek-flash comparison),
+``C`` (deterministic memory ablation), ``D`` (single-step RL) and ``Q`` (open
+model four-arm ablation). The embedded JSON payload is sanitized and escaped so
+``</script>`` breakout is impossible; the generated file is leak-scanned and
+fails closed on any hit.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from recheck.delivery.package import _recompute_p62_episode_pass_stats, run_leak
 from recheck.delivery.sanitize import sanitize_obj, sha256_hex
 
 VIZ_SCHEMA_VERSION = "recheck.p71.viz.v1"
-VIEW_IDS = ("A", "B", "C", "D")
+VIEW_IDS = ("A", "B", "C", "D", "Q")
 CANONICAL_P52_ARMS = (
     "claude__dagmem",
     "claude__flat_log",
@@ -81,8 +84,8 @@ P41_METRICS = (
     "mean_latency_ms",
     "scenario_count",
 )
-DEFAULT_TITLE = "Recheck Experiment Visualizer"
-DEFAULT_TITLE_ZH = "Recheck 实验可视化"
+DEFAULT_TITLE = "Recheck — Selective Verification After Evidence Changes"
+DEFAULT_TITLE_ZH = "Recheck — 证据变更后的选择性复核基准"
 
 
 # ---------------------------------------------------------------------------
@@ -1534,11 +1537,193 @@ def _build_view_d(p62_dir: Path) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
+CANONICAL_Q_ARMS = ("bare", "flat_log", "dagmem", "full_stack")
+
+_VIZ_STATIC_TEXT: dict[str, dict[str, str]] = {
+    "skip": {"en": "Skip to content", "zh": "跳至正文"},
+    "nav_aria": {"en": "Report sections", "zh": "报告章节"},
+    "nav_tasks": {"en": "1. Tasks", "zh": "1. 任务机制"},
+    "nav_handoff": {"en": "2. Handoff", "zh": "2. 跨框架接续"},
+    "nav_ablation": {"en": "3. Ablation", "zh": "3. 四臂消融"},
+    "nav_rl": {"en": "4. RL Diagnostic", "zh": "4. RL 诊断"},
+    "nav_appendix": {"en": "Appendix", "zh": "附录"},
+    "lang_aria": {"en": "Display language", "zh": "界面语言"},
+    "theme_aria": {"en": "Theme", "zh": "主题"},
+    "theme_auto": {"en": "Auto", "zh": "自动"},
+    "theme_light": {"en": "Light", "zh": "浅色"},
+    "theme_dark": {"en": "Dark", "zh": "深色"},
+    "eyebrow": {"en": "Technical report · offline interactive", "zh": "技术报告 · 离线交互"},
+    "heading_tasks": {"en": "Two concrete tasks", "zh": "两个具体任务示例"},
+    "intro_tasks": {
+        "en": "Each task seals an initial judgment before an upstream report or code change arrives. Under a hard tool budget, the agent has to recheck only the affected items, confirm changed items that remain valid with new evidence, and leave unaffected items unchanged.",
+        "zh": "每个任务先封存初始判断，随后上游报告或代码发生变更。在硬工具预算下，智能体必须只复核受影响项，用新证据确认变更后仍成立的项目，并保持未受影响项不变。",
+    },
+    "heading_handoff": {"en": "Cross-harness handoff and lease protection", "zh": "跨框架接续与租约防写回放"},
+    "intro_handoff": {
+        "en": "The replay follows ownership transfer across three harnesses and one control plane. It shows how lease epochs, budget, pending rechecks and a portable handoff bundle are preserved while stale writers are rejected.",
+        "zh": "该回放展示三个 harness 与一个控制面之间的所有权移交：租约 epoch、预算、待复核集合与可移植交接包在移交中保持不变，同时陈旧写入被拒绝。",
+    },
+    "heading_ablation": {"en": "Controlled ablation: Verifiers + SURE + dagmem", "zh": "受控消融：Verifiers + SURE + dagmem"},
+    "intro_ablation": {
+        "en": "A controlled four-arm comparison isolates the contribution of the memory layer and the verification stack. Every chart, interval and per-task record below is rendered from the embedded dataset.",
+        "zh": "受控四臂实验分别隔离记忆层与验证栈的贡献。下方所有图表、置信区间与逐题记录均由内嵌数据动态渲染。",
+    },
+    "heading_rl": {"en": "Single-step RL pipeline diagnostic", "zh": "单步 RL 链路诊断"},
+    "intro_rl": {
+        "en": "This single-step run checks that training admission, parameter update, checkpoint reload and blind re-scoring execute end to end; it does not establish a training gain.",
+        "zh": "该单步实验用于验证训练准入、参数更新、checkpoint 重载与盲测复评分闭环可运行，不构成训练增益证明。",
+    },
+    "appendix_summary": {"en": "Technical Appendix — full datasets and provenance", "zh": "技术附录 — 完整数据与溯源"},
+    "appendix_tablist_aria": {"en": "Appendix datasets", "zh": "附录数据集"},
+    "app_tab_q": {"en": "Qwen2.5-7B 4-arm ablation (48 × 4)", "zh": "Qwen2.5-7B 四臂消融（48 × 4）"},
+    "app_tab_b": {"en": "deepseek-flash cross-harness", "zh": "deepseek-flash 跨框架"},
+    "app_tab_c": {"en": "Deterministic memory ablation", "zh": "确定性记忆消融"},
+    "app_tab_d": {"en": "Single-step RL diagnostic", "zh": "单步 RL 诊断"},
+    "footer": {
+        "en": "Offline single-file report. No external resources; embedded data is sanitized and leak-scanned.",
+        "zh": "离线单文件报告 · 零外部资源 · 内嵌数据已脱敏并通过泄漏扫描。",
+    },
+}
+
+
+def _compact_q_claims(claims: Any) -> list[str]:
+    """Encode Stage-2 claim rows compactly as ``id|submitted|gold|vc|ec|fa``."""
+
+    out: list[str] = []
+    if not isinstance(claims, list):
+        return out
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        submitted = claim.get("submitted_verdict")
+        sub_text = "-" if submitted is None else str(submitted)
+        out.append(
+            "|".join(
+                [
+                    str(claim.get("claim_id", "")),
+                    sub_text,
+                    str(claim.get("gold_verdict", "")),
+                    "1" if bool(claim.get("verdict_correct")) else "0",
+                    "1" if bool(claim.get("evidence_correct")) else "0",
+                    "1" if bool(claim.get("false_accept")) else "0",
+                ]
+            )
+        )
+    return out
+
+
+def _compact_q_arm(record: dict[str, Any]) -> dict[str, Any]:
+    outcome = record.get("outcome") if isinstance(record.get("outcome"), dict) else {}
+    budget_violations = outcome.get("budget_violations")
+    if budget_violations is None:
+        budget_violations = record.get("budget_violations")
+    reward = _safe_float(record.get("final_reward"))
+    if reward is None:
+        reward = (
+            _exact_score(outcome.get("stage1_score_exact"))
+            + _exact_score(outcome.get("stage2_score_exact"))
+        ) / 2.0
+    return {
+        "reward": reward,
+        "stage2_score_exact": str(outcome.get("stage2_score_exact", record.get("stage2_score_exact", ""))),
+        "perfect": bool(outcome.get("perfect")),
+        "tool_calls": _safe_int(outcome.get("tool_calls")) or 0,
+        "budget_violations": _safe_int(budget_violations) or 0,
+        "false_accept_cap": bool(outcome.get("false_accept_cap_applied")),
+        "dagmem_cli_calls": _safe_int(record.get("dagmem_cli_calls")) or 0,
+        "total_tokens": _safe_int(record.get("total_tokens")) or 0,
+        "recheck_set": list(outcome.get("model_recheck_set") or []),
+        "gold_recheck_set": list(outcome.get("gold_recheck_set") or []),
+        "stage2_claims_summary": _compact_q_claims(outcome.get("stage2_claims")),
+    }
+
+
+def _build_view_q(ablation_dir: Path | None) -> dict[str, Any] | None:
+    """Build the compact open-model 4-arm ablation view from summary + episodes."""
+
+    if ablation_dir is None:
+        return None
+    directory = Path(ablation_dir)
+    summary = _load_json(directory / "summary.json")
+    if not isinstance(summary, dict):
+        return None
+    records = _load_jsonl(directory / "episodes.jsonl") or []
+    grouped: dict[str, dict[str, Any]] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        arm = str(record.get("arm", ""))
+        if arm not in CANONICAL_Q_ARMS:
+            continue
+        scenario_id = record.get("scenario_id")
+        if not isinstance(scenario_id, str) or not scenario_id:
+            continue
+        outcome = record.get("outcome") if isinstance(record.get("outcome"), dict) else {}
+        entry = grouped.get(scenario_id)
+        if entry is None:
+            entry = {
+                "id": scenario_id,
+                "domain": str(record.get("domain") or outcome.get("domain") or ""),
+                "stage1_score_exact": str(outcome.get("stage1_score_exact", record.get("stage1_score_exact", ""))),
+                "excluded": bool(outcome.get("excluded_from_model_error")),
+                "arms": {},
+            }
+            grouped[scenario_id] = entry
+        entry["arms"][arm] = _compact_q_arm(record)
+    episodes: list[dict[str, Any]] = []
+    for scenario_id in sorted(grouped):
+        entry = grouped[scenario_id]
+        ordered = {arm: entry["arms"][arm] for arm in CANONICAL_Q_ARMS if arm in entry["arms"]}
+        episodes.append(
+            {
+                "id": entry["id"],
+                "domain": entry["domain"],
+                "stage1_score_exact": entry["stage1_score_exact"],
+                "excluded": entry["excluded"],
+                "arms": ordered,
+            }
+        )
+    summary_arms = summary.get("arms")
+    if isinstance(summary_arms, list):
+        arms = [str(arm) for arm in summary_arms if str(arm) in CANONICAL_Q_ARMS]
+        if not arms:
+            arms = list(CANONICAL_Q_ARMS)
+    else:
+        arms = list(CANONICAL_Q_ARMS)
+    arm_metrics = summary.get("arm_metrics") if isinstance(summary.get("arm_metrics"), dict) else {}
+    paired = summary.get("paired_contrasts") if isinstance(summary.get("paired_contrasts"), list) else []
+    domain_paired = (
+        summary.get("domain_paired_contrasts")
+        if isinstance(summary.get("domain_paired_contrasts"), list)
+        else []
+    )
+    binaries = summary.get("binaries") if isinstance(summary.get("binaries"), dict) else {}
+    return {
+        "schema_version": "recheck.p71.viz.view_q.v1",
+        "model_id": str(summary.get("model_id", "")),
+        "subset": str(summary.get("subset", "")),
+        "scenario_count": _safe_int(summary.get("scenario_count")) or 0,
+        "total_episodes": _safe_int(summary.get("total_episodes")) or 0,
+        "gpu_count": _safe_int(summary.get("gpu_count")) or 0,
+        "inference_api_cost_usd": _safe_float(summary.get("inference_api_cost_usd")) or 0.0,
+        "regrade_all_matched": bool(summary.get("regrade_all_matched")),
+        "public_blind_overlap": _safe_int(summary.get("public_blind_overlap")) or 0,
+        "formal_blind_overlap": _safe_int(summary.get("formal_blind_overlap")) or 0,
+        "selection_rule": str(summary.get("selection_rule", "")),
+        "binaries": binaries,
+        "arms": arms,
+        "arm_metrics": arm_metrics,
+        "paired_contrasts": paired,
+        "domain_paired_contrasts": domain_paired,
+        "episodes": episodes,
+    }
+
+
 def _resolve_demo_example(
     evidence_dir: Path | None,
     demo_json: Path | None,
 ) -> tuple[dict[str, Any], str]:
-    """Load the View A sanitized example, falling back to the offline demo."""
+    """Load the task replay example, falling back to the offline demo."""
 
     candidates: list[Path] = []
     if demo_json is not None:
@@ -1554,8 +1739,6 @@ def _resolve_demo_example(
         data = _load_json(candidate)
         if isinstance(data, dict):
             return data, "file"
-    # Always make View A work offline: run the deterministic core demo into a
-    # temporary directory and read its sanitized example.
     from recheck.delivery.repro_demo import run_repro_demo
 
     with tempfile.TemporaryDirectory(prefix="recheck-viz-demo-") as temp_dir:
@@ -1566,46 +1749,86 @@ def _resolve_demo_example(
     return data, "repro_demo"
 
 
-def _initial_label(lang: str, en: str, zh: str) -> str:
-    return _escape_html(zh if lang == "zh" else en)
+def _build_html(
+    payload_json: str,
+    *,
+    lang: str,
+    title: str,
+    views_available: list[str],
+) -> str:
+    lang_code = "zh" if lang == "zh" else "en"
 
+    def T(key: str) -> str:
+        return _VIZ_STATIC_TEXT[key][lang_code]
 
-def _build_html(payload_json: str, *, lang: str, title: str) -> str:
-    lang_attr = "zh-CN" if lang == "zh" else "en"
-    tab_labels = [
-        ("A", "tab_a", "A · Episode Replay", "A · 单题回放"),
-        ("B", "tab_b", "B · P5.2 5-Arm Attribution", "B · P5.2 五臂归因"),
-        ("C", "tab_c", "C · P4.1 Memory Ablation", "C · P4.1 记忆消融"),
-        ("D", "tab_d", "D · P6.2 Single-Step RL", "D · P6.2 单步 RL"),
+    tab_defs = [
+        ("Q", "q", "app_tab_q"),
+        ("B", "b", "app_tab_b"),
+        ("C", "c", "app_tab_c"),
+        ("D", "d", "app_tab_d"),
     ]
-    tabs_html = []
-    panels_html = []
-    for index, (view, key, en, zh) in enumerate(tab_labels):
-        selected = "true" if index == 0 else "false"
-        tabindex = "0" if index == 0 else "-1"
-        lower = view.lower()
-        label = _initial_label(lang, en, zh)
+    available = [view for view in ("Q", "B", "C", "D") if view in views_available]
+    active = available[0] if available else "Q"
+    tabs_html: list[str] = []
+    panels_html: list[str] = []
+    for view, lower, key in tab_defs:
+        is_available = view in available
+        selected = "true" if view == active else "false"
+        tabindex = "0" if view == active else "-1"
+        hidden_attr = "" if is_available else " hidden"
         tabs_html.append(
-            f'<button type="button" role="tab" id="tab-{lower}" aria-controls="panel-{lower}" '
-            f'aria-selected="{selected}" tabindex="{tabindex}" data-view="{view}" class="tab">'
-            f'<span data-i18n="{key}">{label}</span></button>'
+            f'<button type="button" role="tab" id="appendix-tab-{lower}" '
+            f'aria-controls="appendix-panel-{lower}" '
+            f'aria-selected="{selected}" tabindex="{tabindex}" '
+            f'data-appendix-view="{view}" class="appendix-tab"{hidden_attr}>'
+            f'<span data-i18n="{key}">{_escape_html(T(key))}</span></button>'
         )
-        hidden_attr = "" if index == 0 else ' hidden="until-found"'
+        panel_hidden = "" if (is_available and view == active) else ' hidden="until-found"'
         panels_html.append(
-            f'<section role="tabpanel" id="panel-{lower}" aria-labelledby="tab-{lower}" tabindex="0"{hidden_attr}>'
-            f'<div class="panel-inner" id="panel-{lower}-inner"></div></section>'
+            f'<section role="tabpanel" id="appendix-panel-{lower}" '
+            f'aria-labelledby="appendix-tab-{lower}" tabindex="0" class="appendix-panel"{panel_hidden}>'
+            f'<div class="panel-inner" id="appendix-panel-{lower}-inner"></div></section>'
         )
-    title_escaped = _escape_html(title)
     html = _HTML_TEMPLATE
-    html = html.replace("__RECHECK_LANG__", lang_attr)
-    html = html.replace("__RECHECK_LANG_CODE__", lang)
-    html = html.replace("__RECHECK_TITLE__", title_escaped)
-    html = html.replace("__RECHECK_HEADER_TITLE__", title_escaped)
-    html = html.replace("__RECHECK_TABS__", "\n        ".join(tabs_html))
-    html = html.replace("__RECHECK_PANELS__", "\n    ".join(panels_html))
-    html = html.replace("__RECHECK_CSS__", _CSS)
-    html = html.replace("__RECHECK_DATA__", payload_json)
-    html = html.replace("__RECHECK_JS__", _JS)
+    replacements = {
+        "__HTML_LANG__": "zh-CN" if lang_code == "zh" else "en",
+        "__LANG_CODE__": lang_code,
+        "__TITLE__": _escape_html(title),
+        "__HEADER_TITLE__": _escape_html(title),
+        "__SKIP_LINK__": _escape_html(T("skip")),
+        "__NAV_ARIA__": _escape_html(T("nav_aria")),
+        "__NAV_TASKS__": _escape_html(T("nav_tasks")),
+        "__NAV_HANDOFF__": _escape_html(T("nav_handoff")),
+        "__NAV_ABLATION__": _escape_html(T("nav_ablation")),
+        "__NAV_RL__": _escape_html(T("nav_rl")),
+        "__NAV_APPENDIX__": _escape_html(T("nav_appendix")),
+        "__LANG_ARIA__": _escape_html(T("lang_aria")),
+        "__EN_PRESSED__": "true" if lang_code == "en" else "false",
+        "__ZH_PRESSED__": "true" if lang_code == "zh" else "false",
+        "__THEME_ARIA__": _escape_html(T("theme_aria")),
+        "__THEME_AUTO__": _escape_html(T("theme_auto")),
+        "__THEME_LIGHT__": _escape_html(T("theme_light")),
+        "__THEME_DARK__": _escape_html(T("theme_dark")),
+        "__EYEBROW__": _escape_html(T("eyebrow")),
+        "__HEADING_TASKS__": _escape_html(T("heading_tasks")),
+        "__INTRO_TASKS__": _escape_html(T("intro_tasks")),
+        "__HEADING_HANDOFF__": _escape_html(T("heading_handoff")),
+        "__INTRO_HANDOFF__": _escape_html(T("intro_handoff")),
+        "__HEADING_ABLATION__": _escape_html(T("heading_ablation")),
+        "__INTRO_ABLATION__": _escape_html(T("intro_ablation")),
+        "__HEADING_RL__": _escape_html(T("heading_rl")),
+        "__INTRO_RL__": _escape_html(T("intro_rl")),
+        "__APPENDIX_SUMMARY__": _escape_html(T("appendix_summary")),
+        "__APPENDIX_TABLIST_ARIA__": _escape_html(T("appendix_tablist_aria")),
+        "__APPENDIX_TABS__": "\n        ".join(tabs_html),
+        "__APPENDIX_PANELS__": "\n        ".join(panels_html),
+        "__FOOTER__": _escape_html(T("footer")),
+        "__CSS__": _CSS,
+        "__RECHECK_DATA__": payload_json,
+        "__RECHECK_JS__": _JS,
+    }
+    for needle, value in replacements.items():
+        html = html.replace(needle, value)
     return html
 
 
@@ -1617,10 +1840,11 @@ def generate_viz(
     p41_dir: Path | str | None = None,
     p52_dir: Path | str | None = None,
     p62_dir: Path | str | None = None,
+    ablation_dir: Path | str | None = None,
     lang: str = "en",
     title: str | None = None,
 ) -> dict[str, Any]:
-    """Generate the single-file offline interactive HTML report."""
+    """Generate the single-file offline interactive narrative HTML report."""
 
     out = Path(out_path)
     lang_code = "zh" if str(lang).lower().startswith("zh") else "en"
@@ -1629,14 +1853,21 @@ def generate_viz(
     p41 = Path(p41_dir) if p41_dir is not None else (evidence / "P4.1" / "02" if evidence else None)
     p52 = Path(p52_dir) if p52_dir is not None else (evidence / "P5.2" / "02" if evidence else None)
     p62 = Path(p62_dir) if p62_dir is not None else (evidence / "P6.2" / "01" if evidence else None)
+    if ablation_dir is not None:
+        ablation = Path(ablation_dir)
+    elif evidence is not None:
+        ablation = evidence / "ablation_qwen7b_4arm"
+    else:
+        ablation = None
 
     example, demo_source = _resolve_demo_example(evidence, demo_path)
     view_a = _build_view_a(example)
     view_b = _build_view_b(p52) if p52 is not None else None
     view_c = _build_view_c(p41) if p41 is not None else None
     view_d = _build_view_d(p62) if p62 is not None else None
+    view_q = _build_view_q(ablation) if ablation is not None else None
 
-    views = {"A": view_a, "B": view_b, "C": view_c, "D": view_d}
+    views = {"A": view_a, "B": view_b, "C": view_c, "D": view_d, "Q": view_q}
     views_available = [key for key in VIEW_IDS if views[key] is not None]
     resolved_title = title or (DEFAULT_TITLE_ZH if lang_code == "zh" else DEFAULT_TITLE)
     payload = {
@@ -1649,7 +1880,12 @@ def generate_viz(
     }
     sanitized_payload = sanitize_obj(payload)
     payload_json = _escape_json_for_script(sanitized_payload)
-    html = _build_html(payload_json, lang=lang_code, title=resolved_title)
+    html = _build_html(
+        payload_json,
+        lang=lang_code,
+        title=resolved_title,
+        views_available=views_available,
+    )
 
     out.parent.mkdir(parents=True, exist_ok=True)
     raw_bytes = html.encode("utf-8")
@@ -1680,9 +1916,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="recheck viz",
         description=(
-            "Generate a self-contained offline interactive HTML report of the Recheck "
-            "P7.1 episode replay, P5.2 five-arm attribution, P4.1 memory ablation and "
-            "P6.2 single-step RL blind re-evaluation."
+            "Generate a self-contained offline interactive narrative HTML report of the Recheck "
+            "two-stage tasks, cross-harness handoff replay, open-model four-arm ablation, "
+            "deepseek-flash comparison, memory ablation and single-step RL diagnostic."
         ),
     )
     parser.add_argument("--out", type=Path, required=True, help="Output path for the standalone HTML report.")
@@ -1690,7 +1926,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--evidence-dir",
         type=Path,
         default=None,
-        help="Root evidence directory (auto-discovers P7.1/02, P5.2/02, P4.1/02, P6.2/01).",
+        help="Root evidence directory (auto-discovers P7.1/02, P5.2/02, P4.1/02, P6.2/01 and ablation_qwen7b_4arm).",
     )
     parser.add_argument(
         "--demo-json",
@@ -1701,6 +1937,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--p41-dir", type=Path, default=None, help="Override P4.1 directory containing results.json.")
     parser.add_argument("--p52-dir", type=Path, default=None, help="Override P5.2 experiment/p52_analysis output directory.")
     parser.add_argument("--p62-dir", type=Path, default=None, help="Override P6.2 training.rl_loop output directory.")
+    parser.add_argument(
+        "--ablation-dir",
+        type=Path,
+        default=None,
+        help="Explicit open-model 4-arm ablation directory containing summary.json and episodes.jsonl.",
+    )
     parser.add_argument("--lang", choices=("en", "zh"), default="en", help="Initial display language (default: en).")
     parser.add_argument("--title", default=None, help="Custom HTML title and header title.")
     return parser
@@ -1717,6 +1959,7 @@ def main(argv: list[str] | None = None) -> int:
             p41_dir=args.p41_dir,
             p52_dir=args.p52_dir,
             p62_dir=args.p62_dir,
+            ablation_dir=args.ablation_dir,
             lang=args.lang,
             title=args.title,
         )
@@ -1737,44 +1980,101 @@ def main(argv: list[str] | None = None) -> int:
 
 # ---------------------------------------------------------------------------
 # Static assets (inline CSS / HTML shell / inline JavaScript)
-# ---------------------------------------------------------------------------
 
-_HTML_TEMPLATE = """<!DOCTYPE html>
-<html lang="__RECHECK_LANG__" data-lang="__RECHECK_LANG_CODE__">
+_HTML_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="__HTML_LANG__" data-lang="__LANG_CODE__">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>__RECHECK_TITLE__</title>
+  <title>__TITLE__</title>
   <style>
-__RECHECK_CSS__
+__CSS__
   </style>
 </head>
 <body>
-  <header class="site-header">
-    <div class="header-main">
-      <div>
-        <p class="eyebrow" data-i18n="eyebrow">Recheck · Offline Experiment Visualizer</p>
-        <h1 id="page-title">__RECHECK_HEADER_TITLE__</h1>
-        <p class="subtitle" data-i18n="subtitle">Single-file, fully offline interactive report: episode replay, real-model attribution, memory ablation and single-step RL re-evaluation.</p>
-      </div>
-      <div class="header-controls">
-        <div class="segmented" id="lang-group" role="group" aria-label="Language">
-          <button type="button" id="lang-en" aria-pressed="true" data-lang-target="en">EN</button>
-          <button type="button" id="lang-zh" aria-pressed="false" data-lang-target="zh">中文</button>
+  <a class="skip-link" href="#main" data-i18n="skip">__SKIP_LINK__</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">Recheck</a>
+      <nav class="section-nav" aria-label="__NAV_ARIA__">
+        <a href="#section-tasks">__NAV_TASKS__</a>
+        <a href="#section-handoff">__NAV_HANDOFF__</a>
+        <a href="#section-ablation">__NAV_ABLATION__</a>
+        <a href="#section-rl">__NAV_RL__</a>
+        <a href="#technical-appendix" class="nav-appendix">__NAV_APPENDIX__</a>
+      </nav>
+      <div class="controls">
+        <div class="segmented" id="lang-group" role="group" aria-label="__LANG_ARIA__">
+          <button type="button" id="lang-en" data-lang-target="en" aria-pressed="__EN_PRESSED__">EN</button>
+          <button type="button" id="lang-zh" data-lang-target="zh" aria-pressed="__ZH_PRESSED__">中文</button>
         </div>
-        <button type="button" id="theme-toggle" class="btn" aria-label="Theme">Theme: Auto</button>
+        <div class="segmented" id="theme-group" role="group" aria-label="__THEME_ARIA__">
+          <button type="button" data-theme-target="auto" aria-pressed="true" data-i18n="theme_auto">__THEME_AUTO__</button>
+          <button type="button" data-theme-target="light" aria-pressed="false" data-i18n="theme_light">__THEME_LIGHT__</button>
+          <button type="button" data-theme-target="dark" aria-pressed="false" data-i18n="theme_dark">__THEME_DARK__</button>
+        </div>
       </div>
-    </div>
-    <div role="tablist" aria-label="Experiment Views" class="tablist" id="view-tablist">
-        __RECHECK_TABS__
     </div>
   </header>
-  <main id="main">
-    __RECHECK_PANELS__
+  <main id="main" class="page">
+    <header class="report-header" id="top">
+      <p class="eyebrow" data-i18n="eyebrow">__EYEBROW__</p>
+      <h1 id="page-title">__HEADER_TITLE__</h1>
+      <p class="lede" id="header-lede"></p>
+    </header>
+
+    <section class="narrative-section" id="section-tasks" aria-labelledby="heading-tasks">
+      <div class="section-head">
+        <span class="section-num" aria-hidden="true">1</span>
+        <h2 id="heading-tasks" data-i18n="heading_tasks">__HEADING_TASKS__</h2>
+      </div>
+      <p class="section-intro" data-i18n="intro_tasks">__INTRO_TASKS__</p>
+      <div id="materials-task-host" class="stack"></div>
+      <div id="software-task-host" class="stack"></div>
+    </section>
+
+    <section class="narrative-section" id="section-handoff" aria-labelledby="heading-handoff">
+      <div class="section-head">
+        <span class="section-num" aria-hidden="true">2</span>
+        <h2 id="heading-handoff" data-i18n="heading_handoff">__HEADING_HANDOFF__</h2>
+      </div>
+      <p class="section-intro" data-i18n="intro_handoff">__INTRO_HANDOFF__</p>
+      <div id="handoff-host"></div>
+    </section>
+
+    <section class="narrative-section" id="section-ablation" aria-labelledby="heading-ablation">
+      <div class="section-head">
+        <span class="section-num" aria-hidden="true">3</span>
+        <h2 id="heading-ablation" data-i18n="heading_ablation">__HEADING_ABLATION__</h2>
+      </div>
+      <p class="section-intro" data-i18n="intro_ablation">__INTRO_ABLATION__</p>
+      <div id="ablation-host" class="stack"></div>
+    </section>
+
+    <section class="narrative-section" id="section-rl" aria-labelledby="heading-rl">
+      <div class="section-head">
+        <span class="section-num" aria-hidden="true">4</span>
+        <h2 id="heading-rl" data-i18n="heading_rl">__HEADING_RL__</h2>
+      </div>
+      <p class="section-intro" data-i18n="intro_rl">__INTRO_RL__</p>
+      <div id="rl-host" class="stack"></div>
+    </section>
+
+    <details id="technical-appendix" class="appendix">
+      <summary data-i18n="appendix_summary">__APPENDIX_SUMMARY__</summary>
+      <div class="appendix-body">
+        <p id="appendix-provenance" class="provenance"></p>
+        <div role="tablist" aria-label="__APPENDIX_TABLIST_ARIA__" id="appendix-tablist" class="appendix-tablist">
+__APPENDIX_TABS__
+        </div>
+__APPENDIX_PANELS__
+        <p id="appendix-empty" class="muted" hidden></p>
+      </div>
+    </details>
   </main>
   <footer class="site-footer">
-    <span data-i18n="footer">Offline single-file report · zero external resources · embedded payload sanitized and leak-scanned.</span>
+    <span data-i18n="footer">__FOOTER__</span>
   </footer>
   <script id="recheck-viz-data" type="application/json">__RECHECK_DATA__</script>
   <script>
@@ -1783,1477 +2083,1630 @@ __RECHECK_JS__
 </body>
 </html>
 """
-_CSS = r"""
-:root {
+
+_CSS = r""":root {
   color-scheme: light dark;
-  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --bg: #f4f7f9;
-  --bg-elevated: #e9eef2;
-  --surface: #ffffff;
-  --surface-2: #f5f8fa;
-  --chart-surface: #ffffff;
-  --text: #16202a;
-  --text-muted: #556575;
-  --border: rgba(22, 32, 42, 0.12);
-  --grid: #e4e9ee;
-  --axis: #b6c2cc;
-  --accent: #0f766e;
-  --accent-contrast: #ffffff;
-  --accent-soft: rgba(15, 118, 110, 0.12);
-  --good: #0aac23;
-  --good-text: #006c10;
-  --good-soft: rgba(10, 172, 35, 0.12);
-  --warn: #b45309;
-  --warn-text: #92400e;
-  --warn-soft: rgba(251, 179, 21, 0.18);
-  --danger: #dc3c3d;
-  --danger-text: #b91c1c;
-  --danger-soft: rgba(220, 60, 61, 0.12);
-  --neutral-swatch: #8a99a8;
-  --series-1: #257de0;
-  --series-2: #f47230;
-  --series-3: #00b894;
-  --series-4: #f2a600;
-  --series-5: #ee7fac;
-  --code-bg: #f0f4f7;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.05);
-  --heat-0: #f1f6fd;
-  --heat-1: #cce3fd;
-  --heat-2: #9dc8f7;
-  --heat-3: #519ced;
-  --heat-4: #2370cd;
-  --heat-5: #0e3d7e;
-  --heat-ink-0: #16202a;
-  --heat-ink-1: #16202a;
-  --heat-ink-2: #16202a;
-  --heat-ink-3: #ffffff;
-  --heat-ink-4: #ffffff;
-  --heat-ink-5: #ffffff;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --bg: light-dark(#fafaf8, #12151a);
+  --surface: light-dark(#ffffff, #1a1f27);
+  --surface-2: light-dark(#f3f2ed, #202630);
+  --surface-3: light-dark(#ebe9e2, #27303c);
+  --ink: light-dark(#1a1d21, #e8ecf2);
+  --ink-muted: light-dark(#525b66, #aab4c0);
+  --ink-faint: light-dark(#737c87, #8c97a6);
+  --border: light-dark(#dcd9d0, #303845);
+  --border-strong: light-dark(#c4c0b5, #3d4757);
+  --accent: light-dark(#1f5f8b, #7db8e3);
+  --accent-strong: light-dark(#17496b, #a7d3f2);
+  --accent-soft: light-dark(#e5eff6, #1d3141);
+  --ok: light-dark(#1c6b4a, #7bd3a8);
+  --ok-soft: light-dark(#e3f2ea, #1b3228);
+  --warn: light-dark(#8a5a00, #e8bd76);
+  --warn-soft: light-dark(#f8eed8, #372b16);
+  --danger: light-dark(#9b2c2c, #f1a2a2);
+  --danger-soft: light-dark(#f7e2e2, #3b2020);
+  --neutral-bar: light-dark(#8a95a3, #8793a3);
+  --arm-bare: light-dark(#8a95a3, #8d98a8);
+  --arm-flat-log: light-dark(#b07d2a, #d7a85f);
+  --arm-dagmem: light-dark(#2f7d78, #6cc2bb);
+  --arm-full-stack: light-dark(#2f669e, #7fb3e0);
+  --revise: light-dark(#a36a12, #e0ad62);
+  --confirm: light-dark(#2f669e, #7fb3e0);
+  --keep: light-dark(#2c7a5b, #74c7a2);
+  --shadow: none;
+  --radius: 10px;
+  --radius-sm: 6px;
+  --page-max: 1040px;
+  --measure: 74ch;
 }
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) {
-    --bg: #0b1117;
-    --bg-elevated: #111a23;
-    --surface: #141d26;
-    --surface-2: #1a2530;
-    --chart-surface: #191919;
-    --text: #e8eef4;
-    --text-muted: #98a8b7;
-    --border: rgba(232, 238, 244, 0.12);
-    --grid: #2a3641;
-    --axis: #52616e;
-    --accent: #2dd4bf;
-    --accent-contrast: #0b1117;
-    --accent-soft: rgba(45, 212, 191, 0.14);
-    --good: #4ade80;
-    --good-text: #86efac;
-    --good-soft: rgba(74, 222, 128, 0.16);
-    --warn: #fbbf24;
-    --warn-text: #fde68a;
-    --warn-soft: rgba(251, 191, 36, 0.16);
-    --danger: #f87171;
-    --danger-text: #fca5a5;
-    --danger-soft: rgba(248, 113, 113, 0.16);
-    --neutral-swatch: #64748b;
-    --series-1: #338ced;
-    --series-2: #e76624;
-    --series-3: #00a888;
-    --series-4: #d28e05;
-    --series-5: #e24d8b;
-    --code-bg: #0f171f;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
-    --heat-0: #15222e;
-    --heat-1: #0f3a66;
-    --heat-2: #1757ac;
-    --heat-3: #257de0;
-    --heat-4: #519ced;
-    --heat-5: #9dc8f7;
-    --heat-ink-0: #e8eef4;
-    --heat-ink-1: #e8eef4;
-    --heat-ink-2: #ffffff;
-    --heat-ink-3: #ffffff;
-    --heat-ink-4: #0b1117;
-    --heat-ink-5: #0b1117;
-  }
+
+:root[data-theme="light"] {
+  color-scheme: light;
 }
+
 :root[data-theme="dark"] {
-  --bg: #0b1117;
-  --bg-elevated: #111a23;
-  --surface: #141d26;
-  --surface-2: #1a2530;
-  --chart-surface: #191919;
-  --text: #e8eef4;
-  --text-muted: #98a8b7;
-  --border: rgba(232, 238, 244, 0.12);
-  --grid: #2a3641;
-  --axis: #52616e;
-  --accent: #2dd4bf;
-  --accent-contrast: #0b1117;
-  --accent-soft: rgba(45, 212, 191, 0.14);
-  --good: #4ade80;
-  --good-text: #86efac;
-  --good-soft: rgba(74, 222, 128, 0.16);
-  --warn: #fbbf24;
-  --warn-text: #fde68a;
-  --warn-soft: rgba(251, 191, 36, 0.16);
-  --danger: #f87171;
-  --danger-text: #fca5a5;
-  --danger-soft: rgba(248, 113, 113, 0.16);
-  --neutral-swatch: #64748b;
-  --series-1: #338ced;
-  --series-2: #e76624;
-  --series-3: #00a888;
-  --series-4: #d28e05;
-  --series-5: #e24d8b;
-  --code-bg: #0f171f;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
-  --heat-0: #15222e;
-  --heat-1: #0f3a66;
-  --heat-2: #1757ac;
-  --heat-3: #257de0;
-  --heat-4: #519ced;
-  --heat-5: #9dc8f7;
-  --heat-ink-0: #e8eef4;
-  --heat-ink-1: #e8eef4;
-  --heat-ink-2: #ffffff;
-  --heat-ink-3: #ffffff;
-  --heat-ink-4: #0b1117;
-  --heat-ink-5: #0b1117;
+  color-scheme: dark;
 }
-@supports (color: light-dark(white, black)) {
-  :root {
-    --adaptive-chart-surface: light-dark(#ffffff, #191919);
-  }
-  :root[data-theme="light"] {
-    color-scheme: light;
-  }
-  :root[data-theme="dark"] {
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
     color-scheme: dark;
   }
 }
+
 * {
   box-sizing: border-box;
 }
-html,
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 84px;
+}
+
 body {
   margin: 0;
-  padding: 0;
-}
-body {
   background: var(--bg);
-  color: var(--text);
+  color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.5;
+  font-size: 16px;
+  line-height: 1.65;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
-.site-header {
+
+a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  color: var(--accent-strong);
+}
+
+code,
+pre,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.skip-link {
+  position: absolute;
+  left: 12px;
+  top: -48px;
+  z-index: 50;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 10px;
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--border);
-  padding: 1.1rem clamp(1rem, 3vw, 2rem) 0;
 }
-.header-main {
-  max-width: 1280px;
+
+.topbar-inner {
+  max-width: 1040px;
   margin: 0 auto;
+  padding: 10px 24px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  padding-bottom: 0.85rem;
-}
-.eyebrow {
-  margin: 0 0 0.2rem;
-  font-size: 0.75rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  font-weight: 650;
-}
-h1 {
-  margin: 0 0 0.35rem;
-  font-size: clamp(1.35rem, 2.4vw, 1.85rem);
-  line-height: 1.2;
-  letter-spacing: -0.01em;
-}
-.subtitle {
-  margin: 0;
-  color: var(--text-muted);
-  max-width: 68ch;
-  font-size: 0.9rem;
-}
-.header-controls {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 18px;
+  flex-wrap: wrap;
 }
+
+.brand {
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 0.98rem;
+}
+
+.section-nav {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+
+.section-nav a {
+  color: var(--ink-muted);
+  text-decoration: none;
+  font-size: 0.86rem;
+  padding: 4px 2px;
+  border-bottom: 2px solid transparent;
+}
+
+.section-nav a:hover,
+.section-nav a:focus-visible {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+  outline: none;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .segmented {
   display: inline-flex;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 2px;
+  background: var(--surface);
 }
+
 .segmented button {
+  appearance: none;
   border: 0;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   font: inherit;
-  font-size: 0.82rem;
-  padding: 0.35rem 0.65rem;
+  font-size: 0.78rem;
+  padding: 4px 10px;
+  border-radius: 999px;
   cursor: pointer;
+  line-height: 1.4;
 }
+
 .segmented button[aria-pressed="true"] {
   background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 650;
+  color: var(--accent-strong);
+  font-weight: 600;
 }
-.segmented button:focus-visible,
-.btn:focus-visible,
-.tab:focus-visible,
-.step-pill:focus-visible,
-.heat-cell:focus-visible,
-.link-button:focus-visible,
-select:focus-visible,
-input:focus-visible,
-.table-wrapper:focus-visible {
+
+.segmented button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.btn {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 0.38rem 0.75rem;
-  font: inherit;
-  font-size: 0.85rem;
-  cursor: pointer;
-}
-.btn:hover {
-  background: var(--surface-2);
-}
-.btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
-  font-weight: 650;
-}
-.btn-primary:hover {
-  background: var(--accent);
-  filter: brightness(1.05);
-}
-.tablist {
-  max-width: 1280px;
+
+.page {
+  max-width: 1040px;
   margin: 0 auto;
-  display: flex;
-  overflow-x: auto;
-  gap: 0.25rem;
+  padding: 0 24px 80px;
+}
+
+.report-header {
+  padding: 56px 0 28px;
   border-bottom: 1px solid var(--border);
-  scrollbar-width: thin;
 }
-.tab {
-  position: relative;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 0.9rem;
-  padding: 0.7rem 0.95rem;
-  white-space: nowrap;
-  cursor: pointer;
-  border-radius: 8px 8px 0 0;
+
+.eyebrow {
+  margin: 0 0 12px;
+  color: var(--ink-faint);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
-.tab:hover {
-  background: var(--surface-2);
-  color: var(--text);
+
+h1 {
+  margin: 0 0 18px;
+  font-size: clamp(1.75rem, 1.2rem + 2vw, 2.55rem);
+  line-height: 1.18;
+  letter-spacing: -0.015em;
+  font-weight: 700;
 }
-.tab[aria-selected="true"] {
-  color: var(--text);
+
+.lede {
+  margin: 0;
+  max-width: var(--measure);
+  color: var(--ink-muted);
+  font-size: 1.05rem;
+  line-height: 1.7;
+}
+
+.narrative-section {
+  padding: 48px 0 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.narrative-section:last-of-type {
+  border-bottom: 0;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.section-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  color: var(--ink-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  flex: 0 0 auto;
+  transform: translateY(-2px);
+}
+
+h2 {
+  margin: 0;
+  font-size: clamp(1.3rem, 1.1rem + 0.8vw, 1.65rem);
+  line-height: 1.28;
+  letter-spacing: -0.01em;
   font-weight: 650;
 }
-.tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  border-block-end: 3px solid var(--accent);
+
+h3 {
+  margin: 0 0 10px;
+  font-size: 1.08rem;
+  line-height: 1.35;
+  font-weight: 650;
 }
-main {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 1rem clamp(0.75rem, 3vw, 2rem) 2.5rem;
+
+h4 {
+  margin: 0 0 8px;
+  font-size: 0.96rem;
+  line-height: 1.4;
+  font-weight: 650;
 }
-section[role="tabpanel"] {
-  padding: 0;
-  margin: 0;
+
+.section-intro {
+  margin: 0 0 26px;
+  max-width: var(--measure);
+  color: var(--ink-muted);
 }
-.panel-inner {
-  padding: 1rem 0 0.5rem;
+
+p {
+  margin: 0 0 12px;
 }
-.site-footer {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 1rem clamp(0.75rem, 3vw, 2rem) 2.5rem;
-  color: var(--text-muted);
-  font-size: 0.8rem;
-  border-top: 1px solid var(--border);
+
+p:last-child {
+  margin-bottom: 0;
 }
-.card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 1rem 1.1rem;
-  box-shadow: var(--shadow);
+
+.muted {
+  color: var(--ink-muted);
 }
+
+.note-small,
+.note {
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+  line-height: 1.55;
+}
+
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 18px;
 }
-.section-title {
-  margin: 0 0 0.6rem;
-  font-size: 1.05rem;
-  letter-spacing: -0.005em;
-}
-.subsection-title {
-  margin: 0 0 0.45rem;
-  font-size: 0.92rem;
-  color: var(--text);
-}
-.muted {
-  color: var(--text-muted);
-}
-.note-small {
-  font-size: 0.8rem;
-  color: var(--text-muted);
-}
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-  gap: 0.75rem;
-}
-.kpi-card {
+
+.card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 0.75rem 0.85rem;
-  box-shadow: var(--shadow);
+  border-radius: var(--radius);
+  padding: 22px 24px;
 }
-.kpi-label {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-  font-weight: 650;
-  margin-bottom: 0.25rem;
+
+.card + .card {
+  margin-top: 18px;
 }
-.kpi-value {
-  font-size: 1.02rem;
-  font-weight: 650;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-.kpi-sub {
-  font-size: 0.76rem;
-  color: var(--text-muted);
-  margin-top: 0.2rem;
-}
-.banner {
+
+.subcard {
+  background: var(--surface-2);
   border: 1px solid var(--border);
-  border-left: 4px solid var(--accent);
-  border-radius: 12px;
-  padding: 0.85rem 1rem;
-  background: var(--surface);
+  border-radius: var(--radius-sm);
+  padding: 16px 18px;
 }
-.banner-warn {
-  border-left-color: var(--warn);
-  background: var(--warn-soft);
+
+.card-head,
+.row-between {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
 }
-.banner-danger {
-  border-left-color: var(--danger);
-  background: var(--danger-soft);
-}
-.banner-good {
-  border-left-color: var(--good);
-  background: var(--good-soft);
-}
-.banner-info {
-  border-left-color: var(--accent);
-  background: var(--accent-soft);
-}
-.banner-title {
-  margin: 0 0 0.3rem;
-  font-size: 0.95rem;
-  font-weight: 700;
-}
-.banner p {
-  margin: 0.25rem 0;
-  font-size: 0.88rem;
-}
-.banner ul {
-  margin: 0.35rem 0 0;
-  padding-left: 1.2rem;
-  font-size: 0.85rem;
-}
+
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  padding: 0.08rem 0.5rem;
+  gap: 4px;
+  padding: 2px 9px;
   border-radius: 999px;
   font-size: 0.76rem;
-  font-weight: 650;
+  line-height: 1.5;
+  font-weight: 600;
   border: 1px solid transparent;
   white-space: nowrap;
 }
+
 .badge-ok {
-  background: var(--good-soft);
-  color: var(--good-text);
-  border-color: var(--good);
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 25%, transparent);
 }
+
 .badge-warn {
+  color: var(--warn);
   background: var(--warn-soft);
-  color: var(--warn-text);
-  border-color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 28%, transparent);
 }
+
 .badge-danger {
+  color: var(--danger);
   background: var(--danger-soft);
-  color: var(--danger-text);
-  border-color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
 }
+
+.badge-accent {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
 .badge-muted {
+  color: var(--ink-muted);
   background: var(--surface-2);
-  color: var(--text-muted);
   border-color: var(--border);
 }
-.badge-accent {
+
+.btn {
+  appearance: none;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 7px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  line-height: 1.35;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.btn:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-primary {
   background: var(--accent-soft);
-  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.btn-active {
+  background: var(--accent-soft);
   border-color: var(--accent);
+  color: var(--accent-strong);
+  font-weight: 600;
 }
+
+.button-row,
+.controls-row,
+.filter-row,
+.selector-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.controls-row .note-small {
+  margin-left: 6px;
+}
+
+.stage-switch {
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 16px;
+}
+
+.control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.control-label {
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+select,
+input[type="search"] {
+  font: inherit;
+  font-size: 0.86rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  min-height: 34px;
+}
+
+input[type="search"] {
+  min-width: 220px;
+}
+
 .chart-box {
-  background: var(--chart-surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 0.65rem 0.75rem 0.4rem;
-  margin: 0.5rem 0 0.75rem;
+  width: 100%;
+  overflow-x: auto;
 }
+
 .chart-svg {
+  display: block;
   width: 100%;
   height: auto;
-  display: block;
-  overflow: visible;
-}
-.chart-svg text {
+  min-width: 640px;
   font-family: var(--font-sans);
-  font-variant-numeric: tabular-nums;
 }
-.gridline {
-  stroke: var(--grid);
-  stroke-width: 1;
+
+.chart-svg text {
+  fill: var(--ink-muted);
 }
-.axis-line {
-  stroke: var(--axis);
-  stroke-width: 1;
-}
-.zero-line {
-  stroke: var(--text-muted);
-  stroke-width: 1.5;
-  stroke-dasharray: 6 4;
-}
-.tick-text,
-.axis-label {
-  fill: var(--text-muted);
+
+.chart-svg .tick-text {
   font-size: 11px;
+  fill: var(--ink-faint);
 }
-.value-label {
-  fill: var(--text);
-  font-size: 11px;
+
+.chart-svg .axis-label {
+  font-size: 12px;
+  fill: var(--ink);
+}
+
+.chart-svg .node-title {
+  font-size: 13px;
   font-weight: 650;
+  fill: var(--ink);
 }
-.value-label-muted {
-  fill: var(--text-muted);
+
+.chart-svg .node-sub {
   font-size: 11px;
+  fill: var(--ink-muted);
 }
-.node-title {
-  fill: var(--text);
-  font-size: 14px;
-  font-weight: 700;
+
+.chart-svg .value-label {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--ink);
 }
-.node-sub {
-  fill: var(--text-muted);
-  font-size: 11px;
+
+.chart-svg .value-label-muted {
+  font-size: 12px;
+  fill: var(--ink-faint);
 }
-.node-box {
-  fill: var(--surface-2);
+
+.chart-svg .axis-line {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.chart-svg .gridline {
   stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
+
+.chart-svg .zero-line {
+  stroke: var(--ink-muted);
   stroke-width: 1.2;
-}
-.node-box-updated {
-  fill: var(--good-soft);
-  stroke: var(--good);
-}
-.node-box-revoked {
-  fill: var(--danger-soft);
-  stroke: var(--danger);
-}
-.edge {
-  fill: none;
-  stroke-width: 1.6;
-}
-.edge-active {
-  stroke: var(--accent);
-}
-.edge-warn {
-  stroke: var(--warn);
   stroke-dasharray: 5 4;
 }
-.edge-danger {
-  stroke: var(--danger);
-  stroke-dasharray: 5 4;
+
+.chart-svg .forest-ci {
+  stroke: var(--ink);
+  stroke-width: 1.8;
 }
-.pill-ok {
-  fill: var(--good-soft);
-  stroke: var(--good);
+
+.chart-svg .forest-dot {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 1.5;
 }
-.pill-warn {
+
+.chart-svg .node-box {
+  fill: var(--surface-2);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.chart-svg .node-box-updated,
+.chart-svg .node-box-changed {
   fill: var(--warn-soft);
   stroke: var(--warn);
+  stroke-width: 1.5;
 }
-.pill-danger {
+
+.chart-svg .node-box-revoked {
   fill: var(--danger-soft);
   stroke: var(--danger);
 }
-.pill-muted {
+
+.chart-svg .node-box-highlight {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+
+.chart-svg .node-box-reused {
+  fill: var(--ok-soft);
+  stroke: color-mix(in srgb, var(--ok) 55%, transparent);
+}
+
+.chart-svg .node-box-quiet {
   fill: var(--surface-2);
   stroke: var(--border);
 }
-.pill-text-ok {
-  fill: var(--good-text);
-  font-size: 10.5px;
-  font-weight: 650;
+
+.chart-svg .edge {
+  fill: none;
+  stroke-width: 1.5;
 }
-.pill-text-warn {
-  fill: var(--warn-text);
-  font-size: 10.5px;
-  font-weight: 650;
+
+.chart-svg .edge-active {
+  stroke: var(--border-strong);
 }
-.pill-text-danger {
-  fill: var(--danger-text);
-  font-size: 10.5px;
-  font-weight: 650;
+
+.chart-svg .edge-strong {
+  stroke: var(--accent);
+  stroke-width: 2.4;
 }
-.pill-text-muted {
-  fill: var(--text-muted);
-  font-size: 10.5px;
-  font-weight: 650;
+
+.chart-svg .edge-warn {
+  stroke: var(--warn);
+  stroke-width: 1.8;
 }
-.fill-s1 { fill: var(--series-1); }
-.fill-s2 { fill: var(--series-2); }
-.fill-s3 { fill: var(--series-3); }
-.fill-s4 { fill: var(--series-4); }
-.fill-s5 { fill: var(--series-5); }
-.whisker {
-  stroke: var(--text);
-  stroke-width: 1.2;
+
+.chart-svg .edge-danger {
+  stroke: var(--danger);
+  stroke-dasharray: 4 3;
 }
-.forest-ci {
-  stroke: var(--series-1);
+
+.chart-svg .lane-box {
+  fill: var(--surface-2);
+  stroke: var(--border);
+}
+
+.chart-svg .lane-box-active {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.chart-svg .lane-guide {
+  stroke: var(--border);
+  stroke-dasharray: 3 5;
+}
+
+.chart-svg .lane-edge {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+}
+
+.chart-svg .lane-edge-past {
+  stroke: var(--accent);
   stroke-width: 2;
 }
-.forest-dot {
-  fill: var(--series-1);
-  stroke: var(--surface);
-  stroke-width: 2;
+
+.chart-svg .step-dot {
+  fill: var(--surface);
+  stroke: var(--ink-faint);
+  stroke-width: 1.5;
 }
-.fill-good { fill: var(--good); }
-.fill-danger { fill: var(--danger); }
-.fill-neutral { fill: var(--neutral-swatch); }
-.fill-accent { fill: var(--accent); }
-.fill-muted { fill: var(--text-muted); }
-.stroke-muted { stroke: var(--text-muted); }
+
+.chart-svg .step-dot-past {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+}
+
+.chart-svg .step-dot-active {
+  fill: var(--accent);
+  stroke: var(--accent-strong);
+  stroke-width: 2.5;
+}
+
+.chart-svg .step-dot-label {
+  font-size: 9px;
+  fill: var(--ink);
+  pointer-events: none;
+}
+
+.chart-svg .step-dot-label-active {
+  fill: var(--surface);
+  font-weight: 700;
+}
+
+.chart-svg .step-hit {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.chart-svg .fill-arm-bare {
+  fill: var(--arm-bare);
+}
+
+.chart-svg .fill-arm-flat_log {
+  fill: var(--arm-flat-log);
+}
+
+.chart-svg .fill-arm-dagmem {
+  fill: var(--arm-dagmem);
+}
+
+.chart-svg .fill-arm-full_stack {
+  fill: var(--arm-full-stack);
+}
+
+.chart-svg .fill-s1 { fill: light-dark(#2f669e, #7fb3e0); }
+.chart-svg .fill-s2 { fill: light-dark(#b07d2a, #d7a85f); }
+.chart-svg .fill-s3 { fill: light-dark(#2f7d78, #6cc2bb); }
+.chart-svg .fill-s4 { fill: light-dark(#8a4a8f, #c58fca); }
+.chart-svg .fill-s5 { fill: light-dark(#6f7a3f, #a9b86b); }
+
+.chart-svg .fill-accent {
+  fill: var(--accent);
+}
+
+.chart-svg .fill-base {
+  fill: var(--arm-bare);
+}
+
+.chart-svg .fill-step1 {
+  fill: var(--accent);
+}
+
+.chart-svg .fill-revise {
+  fill: var(--revise);
+}
+
+.chart-svg .fill-confirm {
+  fill: var(--confirm);
+}
+
+.chart-svg .fill-keep {
+  fill: var(--keep);
+}
+
+.chart-svg .fill-good {
+  fill: var(--ok);
+}
+
+.chart-svg .fill-danger {
+  fill: var(--danger);
+}
+
+.chart-svg .fill-neutral {
+  fill: var(--neutral-bar);
+}
+
+.chart-svg .fill-track {
+  fill: var(--surface-2);
+}
+
+.chart-svg .bar-end {
+  font-size: 12px;
+  font-weight: 650;
+  fill: var(--ink);
+}
+
+.chart-svg .pill-ok {
+  fill: var(--ok-soft);
+  stroke: color-mix(in srgb, var(--ok) 40%, transparent);
+}
+
+.chart-svg .pill-warn {
+  fill: var(--warn-soft);
+  stroke: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+.chart-svg .pill-danger {
+  fill: var(--danger-soft);
+  stroke: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+.chart-svg .pill-muted {
+  fill: var(--surface-2);
+  stroke: var(--border);
+}
+
+.chart-svg .pill-text-ok {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--ok);
+}
+
+.chart-svg .pill-text-warn {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--warn);
+}
+
+.chart-svg .pill-text-danger {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--danger);
+}
+
+.chart-svg .pill-text-muted {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--ink-muted);
+}
+
 .legend {
   display: flex;
+  gap: 14px;
   flex-wrap: wrap;
-  gap: 0.4rem 0.9rem;
-  margin: 0.15rem 0 0.5rem;
-  font-size: 0.82rem;
-  color: var(--text-muted);
+  margin: 6px 0 10px;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
 }
+
 .legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 6px;
 }
+
 .legend-swatch {
   width: 12px;
   height: 12px;
-  border-radius: 3px;
+  border-radius: 2px;
   display: inline-block;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
 }
-.swatch-s1 { background: var(--series-1); }
-.swatch-s2 { background: var(--series-2); }
-.swatch-s3 { background: var(--series-3); }
-.swatch-s4 { background: var(--series-4); }
-.swatch-s5 { background: var(--series-5); }
-.swatch-good { background: var(--good); }
+
+.swatch-s1 { background: light-dark(#2f669e, #7fb3e0); }
+.swatch-s2 { background: light-dark(#b07d2a, #d7a85f); }
+.swatch-s3 { background: light-dark(#2f7d78, #6cc2bb); }
+.swatch-s4 { background: light-dark(#8a4a8f, #c58fca); }
+.swatch-s5 { background: light-dark(#6f7a3f, #a9b86b); }
+.swatch-base { background: var(--arm-bare); }
+.swatch-step1 { background: var(--accent); }
+.swatch-good { background: var(--ok); }
 .swatch-danger { background: var(--danger); }
-.swatch-neutral { background: var(--neutral-swatch); }
-.table-wrapper {
-  overflow: auto;
-  container-type: inline-size;
+.swatch-neutral { background: var(--neutral-bar); }
+.swatch-revise { background: var(--revise); }
+.swatch-confirm { background: var(--confirm); }
+.swatch-keep { background: var(--keep); }
+.swatch-bare { background: var(--arm-bare); }
+.swatch-flat-log { background: var(--arm-flat-log); }
+.swatch-dagmem { background: var(--arm-dagmem); }
+.swatch-full-stack { background: var(--arm-full-stack); }
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+
+.stat-card {
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 12px 14px;
+}
+
+.stat-label {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  margin-bottom: 3px;
+}
+
+.stat-value {
+  font-size: 1.18rem;
+  font-weight: 700;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-sub {
+  font-size: 0.76rem;
+  color: var(--ink-faint);
+  margin-top: 3px;
+  line-height: 1.4;
+}
+
+.action-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.action-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 13px 15px;
+}
+
+.action-card h4 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.action-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.action-dot-revise { background: var(--revise); }
+.action-dot-confirm { background: var(--confirm); }
+.action-dot-keep { background: var(--keep); }
+
+.action-item {
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+  margin: 0 0 5px;
+}
+
+.arm-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.arm-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   background: var(--surface);
-  max-width: 100%;
+  padding: 14px;
 }
+
+.arm-card-best {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
+}
+
+.arm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.arm-name {
+  font-weight: 700;
+  font-size: 0.92rem;
+}
+
+.arm-reward {
+  font-size: 1.32rem;
+  font-weight: 700;
+  line-height: 1.2;
+  margin-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+}
+
+.kv-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.kv-key {
+  color: var(--ink-muted);
+}
+
+.kv-val {
+  text-align: right;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+
+.fact-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 16px 18px;
+}
+
+.fact-card h4 {
+  margin-bottom: 8px;
+}
+
+.fact-card p {
+  font-size: 0.9rem;
+  color: var(--ink-muted);
+  line-height: 1.65;
+}
+
+.handoff-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(260px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.state-card {
+  position: sticky;
+  top: 76px;
+}
+
+.state-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.state-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 9px 11px;
+  min-width: 0;
+}
+
+.state-label {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 2px;
+}
+
+.state-value {
+  font-size: 0.88rem;
+  font-weight: 650;
+  line-height: 1.35;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+
+.state-sub {
+  font-size: 0.72rem;
+  color: var(--ink-faint);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.step-detail {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.step-detail-title {
+  font-weight: 650;
+  margin-bottom: 4px;
+}
+
+.step-detail-desc {
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+  line-height: 1.6;
+  margin-bottom: 8px;
+}
+
+.step-detail-meta {
+  font-size: 0.78rem;
+  color: var(--ink-faint);
+  line-height: 1.5;
+}
+
+.jump-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 10px 0 4px;
+}
+
+.jump-row .btn {
+  font-size: 0.76rem;
+  padding: 4px 9px;
+}
+
+.banner {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 13px 15px;
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
+.banner-info {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+
+.banner-warn {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 35%, var(--border));
+}
+
+.banner-title {
+  font-weight: 650;
+  margin-bottom: 4px;
+}
+
+.provenance {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  line-height: 1.65;
+  margin-bottom: 14px;
+}
+
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.appendix {
+  margin-top: 52px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 0;
+}
+
+.appendix > summary {
+  cursor: pointer;
+  padding: 18px 22px;
+  font-weight: 650;
+  font-size: 1.02rem;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.appendix > summary::-webkit-details-marker {
+  display: none;
+}
+
+.appendix > summary::after {
+  content: "+";
+  font-size: 1.2rem;
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.appendix[open] > summary::after {
+  content: "−";
+}
+
+.appendix > summary:hover {
+  background: var(--surface-2);
+  border-radius: var(--radius);
+}
+
+.appendix-body {
+  padding: 0 22px 22px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+
+.appendix-tablist {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 18px;
+}
+
+.appendix-tab {
+  appearance: none;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 0.86rem;
+  padding: 9px 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.appendix-tab:hover {
+  color: var(--ink);
+}
+
+.appendix-tab[aria-selected="true"] {
+  color: var(--accent-strong);
+  border-bottom-color: var(--accent);
+  font-weight: 650;
+}
+
+.appendix-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.appendix-panel {
+  outline: none;
+}
+
+.appendix-panel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.panel-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
 .table-wrapper.scroll-y {
-  max-height: 62vh;
+  max-height: 480px;
+  overflow-y: auto;
 }
+
 table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 0.88rem;
+  font-size: 0.82rem;
 }
+
 caption {
   text-align: left;
-  padding: 0.65rem 0.75rem;
-  font-weight: 650;
-  color: var(--text);
-  background: var(--surface);
+  padding: 10px 12px;
+  color: var(--ink-muted);
+  font-size: 0.8rem;
   border-bottom: 1px solid var(--border);
-  position: sticky;
-  inset-inline-start: 0;
+  background: var(--surface-2);
 }
-th,
-td {
-  padding: 0.48rem 0.62rem;
+
+thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  font-weight: 650;
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+tbody th,
+tbody td {
+  padding: 7px 10px;
   border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
 }
-thead th {
-  position: sticky;
-  inset-block-start: 0;
-  background: var(--surface-2);
-  color: var(--text-muted);
-  font-size: 0.76rem;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  z-index: 1;
-  white-space: nowrap;
-}
-tbody tr:last-child td,
-tbody tr:last-child th {
+
+tbody tr:last-child th,
+tbody tr:last-child td {
   border-bottom: 0;
 }
-tbody th[scope="row"] {
+
+tbody th {
   font-weight: 600;
-  color: var(--text);
-  background: transparent;
-  position: static;
-  font-size: inherit;
-  text-transform: none;
-  letter-spacing: 0;
-  white-space: normal;
 }
-tbody tr:hover {
-  background: var(--surface-2);
-}
-tbody tr.row-selected {
-  background: var(--accent-soft);
-}
-.num,
-.tabular,
-.kpi-value,
-.mono {
-  font-variant-numeric: tabular-nums;
-}
-th.num,
-td.num {
+
+td.num,
+th.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.mono {
+
+td.mono,
+th.mono {
   font-family: var(--font-mono);
-  font-size: 0.84em;
-}
-.controls-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0.35rem 0 0.75rem;
-}
-.filter-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  align-items: flex-end;
-  margin: 0.5rem 0 0.75rem;
-}
-.filter-row label {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
   font-size: 0.78rem;
-  color: var(--text-muted);
-  font-weight: 600;
 }
-select,
-input[type="search"] {
+
+tbody tr.row-selected {
+  background: var(--accent-soft);
+}
+
+.link-button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
   font: inherit;
-  font-size: 0.85rem;
-  padding: 0.38rem 0.5rem;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-}
-.progress-track {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-  margin: 0.4rem 0 0.75rem;
-}
-.step-pill {
-  min-width: 2rem;
-  height: 2rem;
-  padding: 0 0.35rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 0.76rem;
-  font-variant-numeric: tabular-nums;
+  padding: 0;
   cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
-.step-pill:hover {
-  background: var(--surface-2);
-  color: var(--text);
+
+.link-button:hover {
+  color: var(--accent-strong);
 }
-.step-pill[aria-current="step"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
-  font-weight: 700;
-}
-.step-card {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 0.85rem 0.95rem;
-  background: var(--surface-2);
-  margin-bottom: 0.85rem;
-}
-.step-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.3rem;
-}
-.step-title {
-  margin: 0;
-  font-size: 1rem;
-}
-.step-desc {
-  margin: 0.2rem 0 0;
-  font-size: 0.88rem;
-}
-.diagrams-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 1rem;
-}
-.diagram-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 0.75rem;
-}
-.diagram-card h3 {
-  margin: 0 0 0.4rem;
-  font-size: 0.88rem;
-}
-details.json-inspector {
-  margin-top: 0.85rem;
-}
-details.json-inspector summary {
-  cursor: pointer;
-  font-weight: 650;
-  font-size: 0.88rem;
-  padding: 0.35rem 0;
-}
-pre.json-block {
-  background: var(--code-bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.75rem;
-  overflow: auto;
-  max-height: 340px;
-  font-family: var(--font-mono);
-  font-size: 0.76rem;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
-  margin: 0.35rem 0 0;
-}
-.empty-state {
-  border: 1px dashed var(--border);
-  border-radius: 14px;
-  padding: 1.4rem;
-  background: var(--surface);
-}
-.empty-state h2 {
-  margin: 0 0 0.4rem;
-  font-size: 1.05rem;
-}
-.empty-state pre {
-  background: var(--code-bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.7rem 0.85rem;
-  overflow: auto;
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
-  margin: 0.6rem 0 0;
-}
-.chart-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 1rem;
-}
-.heatmap-table th,
+
 .heatmap-table td {
-  padding: 0.24rem;
-  border-bottom: 1px solid var(--border);
-  vertical-align: middle;
-}
-.heatmap-table thead th {
+  padding: 4px;
   text-align: center;
-  white-space: normal;
-  padding: 0.45rem 0.25rem;
 }
-.heatmap-table tbody th {
-  white-space: nowrap;
-  min-width: 165px;
-  padding-left: 0.6rem;
-}
+
 .heat-cell {
+  width: 100%;
+  min-width: 72px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 4px;
+  cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 1px;
-  width: 100%;
-  min-width: 68px;
-  border: 0;
-  border-radius: 8px;
-  padding: 0.38rem 0.25rem;
-  cursor: pointer;
   font: inherit;
-  line-height: 1.25;
+  color: var(--ink);
 }
-.heat-cell:hover {
-  filter: brightness(1.05);
-}
+
+.heat-cell[data-bin="0"] { background: light-dark(#f1f2f0, #1f2630); }
+.heat-cell[data-bin="1"] { background: light-dark(#e2ebe4, #1e3034); }
+.heat-cell[data-bin="2"] { background: light-dark(#cfe2dc, #1f3b47); }
+.heat-cell[data-bin="3"] { background: light-dark(#b7d4cf, #204756); }
+.heat-cell[data-bin="4"] { background: light-dark(#9dc4c3, #225666); }
+.heat-cell[data-bin="5"] { background: light-dark(#82b2b9, #256678); }
+
 .heat-cell.selected {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.heat-cell[data-bin="0"] { background: var(--heat-0); color: var(--heat-ink-0); }
-.heat-cell[data-bin="1"] { background: var(--heat-1); color: var(--heat-ink-1); }
-.heat-cell[data-bin="2"] { background: var(--heat-2); color: var(--heat-ink-2); }
-.heat-cell[data-bin="3"] { background: var(--heat-3); color: var(--heat-ink-3); }
-.heat-cell[data-bin="4"] { background: var(--heat-4); color: var(--heat-ink-4); }
-.heat-cell[data-bin="5"] { background: var(--heat-5); color: var(--heat-ink-5); }
+
 .heat-value {
-  font-weight: 700;
-  font-size: 0.86rem;
+  font-weight: 650;
+  font-size: 0.82rem;
 }
+
 .heat-sub {
   font-size: 0.7rem;
-  opacity: 0.9;
+  color: var(--ink-muted);
 }
+
+.detail-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 14px 16px;
+}
+
 .seed-card {
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.75rem;
-  margin-bottom: 0.75rem;
+  border-radius: var(--radius-sm);
   background: var(--surface);
+  padding: 12px 14px;
+  margin-bottom: 10px;
 }
+
+.seed-card:last-child {
+  margin-bottom: 0;
+}
+
 .seed-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
 }
+
 .seed-title {
   margin: 0;
-  font-size: 0.92rem;
+  font-size: 0.88rem;
+  font-weight: 650;
 }
+
 .claims-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 0.5rem;
-  margin-top: 0.5rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
 }
+
 .claim-block {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.5rem 0.6rem;
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
   background: var(--surface-2);
 }
+
 .claim-block-title {
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-  font-weight: 650;
-  margin-bottom: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  font-weight: 600;
+  margin-bottom: 6px;
 }
+
 .claim-badges {
   display: flex;
+  gap: 5px;
   flex-wrap: wrap;
-  gap: 0.3rem;
 }
-.link-button {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  color: var(--accent);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  text-align: left;
-  text-decoration: underline dotted;
-  text-underline-offset: 2px;
-}
-.link-button:hover {
-  text-decoration: underline;
-  text-decoration-style: solid;
-}
-.detail-panel {
-  margin-top: 1rem;
-}
-.seed-scroll {
-  max-height: 70vh;
-  overflow: auto;
-}
-.two-col {
+
+.kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
 }
-@media (max-width: 700px) {
-  .header-main {
-    flex-direction: column;
+
+.kpi-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 12px 14px;
+}
+
+.kpi-label {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  margin-bottom: 3px;
+}
+
+.kpi-value {
+  font-size: 1.02rem;
+  font-weight: 650;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.kpi-sub {
+  font-size: 0.74rem;
+  color: var(--ink-faint);
+  margin-top: 3px;
+}
+
+.empty-state {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 16px 18px;
+  background: var(--surface-2);
+}
+
+.empty-state h3 {
+  margin-bottom: 6px;
+}
+
+.empty-state pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+details.json-inspector {
+  margin-top: 12px;
+}
+
+details.json-inspector summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  padding: 6px 0;
+}
+
+.json-block {
+  margin: 8px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  font-size: 0.76rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 360px;
+}
+
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding: 22px 24px 34px;
+  color: var(--ink-faint);
+  font-size: 0.78rem;
+  text-align: center;
+}
+
+.site-footer span {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: block;
+}
+
+@media (max-width: 860px) {
+  .handoff-layout,
+  .two-col {
+    grid-template-columns: 1fr;
   }
-  .kpi-grid {
-    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+
+  .state-card {
+    position: static;
   }
-  .chart-box {
-    padding: 0.5rem 0.35rem 0.3rem;
+
+  .arm-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .action-grid {
+    grid-template-columns: 1fr;
   }
 }
-@container (max-width: 560px) {
-  table {
-    font-size: 0.8rem;
+
+@media (max-width: 640px) {
+  .topbar-inner,
+  .page {
+    padding-left: 16px;
+    padding-right: 16px;
   }
-  th,
-  td {
-    padding: 0.38rem 0.42rem;
+
+  .report-header {
+    padding-top: 34px;
+  }
+
+  .card {
+    padding: 16px 16px;
+  }
+
+  .arm-grid,
+  .claims-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .state-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .chart-svg {
+    min-width: 560px;
+  }
+
+  .appendix-body {
+    padding-left: 14px;
+    padding-right: 14px;
   }
 }
-@media (forced-colors: active) {
-  .tab[aria-selected="true"] {
-    border-bottom: 3px solid Highlight;
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
   }
-  .tab[aria-selected="true"]::after {
-    border-block-end-color: Highlight;
-  }
-  .badge,
-  .btn,
-  .step-pill,
-  .heat-cell {
-    border: 1px solid ButtonText;
-  }
-  .step-pill[aria-current="step"] {
-    outline: 2px solid Highlight;
-    outline-offset: 1px;
+
+  * {
+    transition: none !important;
+    animation: none !important;
   }
 }
 """
-_JS = r"""
-(function () {
+
+_JS = r"""(function () {
   "use strict";
 
   var DATA = JSON.parse(document.getElementById("recheck-viz-data").textContent);
   var SVG_NS = "http" + "://www.w3.org/2000/svg";
   var LANG = DATA.default_lang === "zh" ? "zh" : "en";
   var THEME = "auto";
-  var VIEW_IDS = ["A", "B", "C", "D"];
-  var activeView = "A";
-  var rendered = {};
-  var viewAState = { step: 0, playing: false, timer: null };
-  var viewBState = { barMetric: "episode_reward", forestMetric: "episode_reward", cell: null };
+  var VIEWS = DATA.views || {};
+  var ARM_ORDER_Q = ["bare", "flat_log", "dagmem", "full_stack"];
+  var APPENDIX_VIEWS = ["Q", "B", "C", "D"];
+  var COMPARISON_ORDER_Q = [
+    "full_stack_minus_bare",
+    "full_stack_minus_flat_log",
+    "full_stack_minus_dagmem",
+    "dagmem_minus_bare",
+    "dagmem_minus_flat_log"
+  ];
+
+  function tr(en, zh) {
+    return LANG === "zh" ? zh : en;
+  }
+
+  var STATIC = {
+    skip: { en: "Skip to content", zh: "跳至正文" },
+    nav_aria: { en: "Report sections", zh: "报告章节" },
+    nav_tasks: { en: "1. Tasks", zh: "1. 任务机制" },
+    nav_handoff: { en: "2. Handoff", zh: "2. 跨框架接续" },
+    nav_ablation: { en: "3. Ablation", zh: "3. 四臂消融" },
+    nav_rl: { en: "4. RL Diagnostic", zh: "4. RL 诊断" },
+    nav_appendix: { en: "Appendix", zh: "附录" },
+    lang_aria: { en: "Display language", zh: "界面语言" },
+    theme_aria: { en: "Theme", zh: "主题" },
+    theme_auto: { en: "Auto", zh: "自动" },
+    theme_light: { en: "Light", zh: "浅色" },
+    theme_dark: { en: "Dark", zh: "深色" },
+    eyebrow: { en: "Technical report · offline interactive", zh: "技术报告 · 离线交互" },
+    heading_tasks: { en: "Two concrete tasks", zh: "两个具体任务示例" },
+    intro_tasks: {
+      en: "Each task seals an initial judgment before an upstream report or code change arrives. Under a hard tool budget, the agent has to recheck only the affected items, confirm changed items that remain valid with new evidence, and leave unaffected items unchanged.",
+      zh: "每个任务先封存初始判断，随后上游报告或代码发生变更。在硬工具预算下，智能体必须只复核受影响项，用新证据确认变更后仍成立的项目，并保持未受影响项不变。"
+    },
+    heading_handoff: { en: "Cross-harness handoff and lease protection", zh: "跨框架接续与租约防写回放" },
+    intro_handoff: {
+      en: "The replay follows ownership transfer across three harnesses and one control plane. It shows how lease epochs, budget, pending rechecks and a portable handoff bundle are preserved while stale writers are rejected.",
+      zh: "该回放展示三个 harness 与一个控制面之间的所有权移交：租约 epoch、预算、待复核集合与可移植交接包在移交中保持不变，同时陈旧写入被拒绝。"
+    },
+    heading_ablation: { en: "Controlled ablation: Verifiers + SURE + dagmem", zh: "受控消融：Verifiers + SURE + dagmem" },
+    intro_ablation: {
+      en: "A controlled four-arm comparison isolates the contribution of the memory layer and the verification stack. Every chart, interval and per-task record below is rendered from the embedded dataset.",
+      zh: "受控四臂实验分别隔离记忆层与验证栈的贡献。下方所有图表、置信区间与逐题记录均由内嵌数据动态渲染。"
+    },
+    heading_rl: { en: "Single-step RL pipeline diagnostic", zh: "单步 RL 链路诊断" },
+    intro_rl: {
+      en: "This single-step run checks that training admission, parameter update, checkpoint reload and blind re-scoring execute end to end; it does not establish a training gain.",
+      zh: "该单步实验用于验证训练准入、参数更新、checkpoint 重载与盲测复评分闭环可运行，不构成训练增益证明。"
+    },
+    appendix_summary: { en: "Technical Appendix — full datasets and provenance", zh: "技术附录 — 完整数据与溯源" },
+    appendix_tablist_aria: { en: "Appendix datasets", zh: "附录数据集" },
+    app_tab_q: { en: "Qwen2.5-7B 4-arm ablation (48 × 4)", zh: "Qwen2.5-7B 四臂消融（48 × 4）" },
+    app_tab_b: { en: "deepseek-flash cross-harness", zh: "deepseek-flash 跨框架" },
+    app_tab_c: { en: "Deterministic memory ablation", zh: "确定性记忆消融" },
+    app_tab_d: { en: "Single-step RL diagnostic", zh: "单步 RL 诊断" },
+    footer: { en: "Offline single-file report. No external resources; embedded data is sanitized and leak-scanned.", zh: "离线单文件报告 · 零外部资源 · 内嵌数据已脱敏并通过泄漏扫描。" }
+  };
+
+  var taskState = { materialsStage: 2 };
+  var handoffState = { step: 0, playing: false, timer: null };
+  var ablationState = { domain: "all", metric: "mean_reward", scenario: null };
+  var appendixState = { active: null, rendered: {} };
   var viewCState = { metric: "missed_recheck_rate" };
   var viewDState = { domain: "all", change: "all", search: "", selectedId: null };
 
-  var I18N = {
-    en: {
-      eyebrow: "Recheck · Offline Experiment Visualizer",
-      subtitle: "Single-file, fully offline interactive report: episode replay, real-model attribution, memory ablation and single-step RL re-evaluation.",
-      footer: "Offline single-file report · zero external resources · embedded payload sanitized and leak-scanned.",
-      lang_group: "Display language",
-      theme: "Theme",
-      theme_auto: "Auto",
-      theme_light: "Light",
-      theme_dark: "Dark",
-      theme_toggle_aria: "Theme",
-      tab_a: "A · Episode Replay",
-      tab_b: "B · P5.2 5-Arm Attribution",
-      tab_c: "C · P4.1 Memory Ablation",
-      tab_d: "D · P6.2 Single-Step RL",
-      empty_title: "Not loaded in standalone mode",
-      empty_body: "This view needs an evidence directory or an explicit override directory. Generate a fully populated report with:",
-      empty_cli_label: "Example command:",
-      view: "View",
-      phase_stage1: "Stage-1 materials",
-      phase_stage2: "Stage-2 revision",
-      phase_control: "Control plane & ledger",
-      phase_info: "Info",
-      kpi_claim: "Claim",
-      kpi_claim_sub: "stage 1 → stage 2 [MPa interval] (evidence version)",
-      kpi_reward: "Reward",
-      kpi_reward_sub: "exact episode reward",
-      kpi_budget: "Tool budget spent",
-      kpi_budget_sub: "spent / initial",
-      kpi_stale: "Stale writes blocked",
-      kpi_stale_sub: "zero stale writes succeeded",
-      succeeded: "succeeded",
-      prev: "Prev",
-      play: "Play",
-      pause: "Pause",
-      next: "Next",
-      reset: "Reset",
-      step_label: "Step",
-      progress_label: "Timeline steps",
-      no_steps: "No replay steps available.",
-      inspector_title: "Active step sanitized JSON",
-      diagram_materials_title: "Materials dependency & revision state",
-      diagram_control_title: "Control & ledger state",
-      legend_links: "Solid = current evidence link · dashed = stale/revoked link",
-      status_active: "active",
-      status_revoked: "revoked",
-      status_updated: "updated",
-      claim: "Claim",
-      evidence_version: "evidence",
-      changed: "changed",
-      unchanged: "unchanged",
-      harness_actor: "Harness / actor",
-      pending_recheck: "Pending recheck IDs",
-      sealed_decisions: "Sealed decision IDs",
-      active_evidence: "Active evidence IDs",
-      inject_review: "Inject / review",
-      inject_messages: "Inject messages",
-      review_readonly: "Review read-only",
-      yes: "yes",
-      no: "no",
-      handoff: "Handoff bundle",
-      fork: "Fork",
-      epoch: "Epoch",
-      budget: "Budget",
-      snapshot_files: "snapshot files",
-      cursor: "cursor",
-      inherited_retry: "inherited retries",
-      last_error: "Last error",
-      stale_log: "Stale-write rejection log (RECHECK_E_EPOCH_STALE)",
-      none_yet: "none yet",
-      control_budget: "Control budget",
-      tool_budget: "Tool budget",
-      remaining: "remaining",
-      spent: "spent",
-      paused_yes: "paused",
-      paused_no: "running",
-      branch: "branch",
-      b_scope_title: "P5.2 scope & cost",
-      b_scope_model: "Model",
-      b_scope_temp: "Temperature",
-      b_scope_design: "Design",
-      b_aux_short: "auxiliary episodes",
-      b_scope_cost: "Total cost",
-      b_hard_cap: "hard cap",
-      b_scope_blind: "Blind group overlap",
-      b_bar_title: "5-arm metric comparison",
-      b_metric_label: "Metric",
-      b_bar_table_caption: "Arm metric values (with 95% CI where available)",
-      b_table_arm: "Arm",
-      b_table_value: "Value",
-      b_table_ci: "95% CI",
-      b_forest_title: "Paired cluster-bootstrap 95% CI forest plot",
-      b_forest_metric: "Metric",
-      b_forest_table_caption: "Paired differences with 95% cluster-bootstrap CI",
-      b_comparison: "Comparison",
-      b_arm_a: "Arm A",
-      b_arm_b: "Arm B",
-      b_diff: "Diff",
-      b_ci: "95% CI",
-      b_verdict: "Verdict",
-      b_excludes_zero: "Excludes 0",
-      b_crosses_zero: "Crosses 0 — inconclusive",
-      b_heatmap_title: "12 scenarios × 5 arms heatmap (3-seed mean reward)",
-      b_heatmap_caption: "Heatmap of 3-seed mean episode reward; cells show mean reward and perfect count (perfect / 3). Click any cell for the episode trace drill-down.",
-      b_heatmap_note: "Sequential blue scale: lighter = lower reward, darker = higher reward. Click a cell to inspect all three seeds below.",
-      b_drill_title: "Episode trace drill-down",
-      b_drill_hint: "Select a heatmap cell to inspect all three seeds.",
-      b_aux_title: "Auxiliary intervention episodes",
-      b_aux_caption: "Three auxiliary intervention episodes kept separate from the 180 primary episodes",
-      b_aux_type: "Type",
-      b_aux_episode: "Episode",
-      b_aux_domain: "Domain / scenario",
-      b_aux_harness: "Harness",
-      b_aux_reward: "Reward",
-      b_aux_summary: "Summary",
-      stage1_score_exact: "Stage-1 exact score",
-      stage2_score_exact: "Stage-2 exact score",
-      final_reward: "Final reward",
-      perfect: "Perfect",
-      tool_calls: "Tool calls",
-      budget_spent: "Budget spent",
-      total_tokens: "Total tokens",
-      cost_usd: "Cost (USD)",
-      latency_s: "Latency (s)",
-      failure_categories: "Failure categories",
-      stage1_claims: "Stage-1 claims",
-      stage2_claims: "Stage-2 claims",
-      gold: "gold",
-      evidence_issue: "evidence issue",
-      c_scope_title: "P4.1 memory ablation scope",
-      c_scripted: "Deterministic scripted harness",
-      c_scenarios: "scenarios",
-      c_ablation_seed: "ablation seed",
-      c_not_llm: "not an LLM learning claim",
-      c_scope_note: "Compares real Rust dagmem 0.1.0 projection against flat-log and no-memory on scripted two-stage scenarios.",
-      c_chart_title: "Memory ablation metric comparison",
-      c_metric: "Metric",
-      c_table_caption: "Complete memory ablation summary (60 deterministic scenarios)",
-      c_arm: "Arm",
-      d_honesty_title: "Scientific honesty boundary — pipeline operability only",
-      d_claim_scope: "claim_scope",
-      d_hardware: "Hardware",
-      d_backend: "Backend",
-      d_steps: "Training steps",
-      d_groups: "Training groups",
-      d_zero_var: "groups with zero reward variance",
-      gpus_rtx3090: "RTX 3090 GPUs",
-      d_honesty_line: "This single-step run proves that the end-to-end RL loop can execute; it does NOT establish a training gain. Any training-gain claim requires multi-seed, equal-budget, controlled comparisons.",
-      d_notes_title: "Scientific honesty notes (source text)",
-      d_erratum_title: "L14 Erratum — strict_pass_rate vs mean_reward",
-      d_erratum_body: "Historical P6.2 files preserved the aliased strict_pass_rate field (= mean_reward). True strict pass rate below is recomputed from saved outcomes via outcome.perfect; it is 0/350 → 0/350 while partial credit and mean_reward changed.",
-      d_table_metric: "Metric",
-      d_base: "Base",
-      d_step1: "Step 1",
-      d_note: "Note",
-      d_true_strict: "True strict_pass_rate (outcome.perfect)",
-      d_true_strict_note: "recomputed from saved episodes; never the aliased historical field",
-      d_partial: "Partial-credit episodes (final_reward > 0)",
-      d_partial_note: "nonzero-reward episode count",
-      d_mean_reward: "mean_reward",
-      d_mean_reward_note: "mean capped episode reward",
-      d_unnecessary: "unnecessary_change_rate",
-      d_unnecessary_note: "gold-unaffected claims changed between stages",
-      d_historical_alias: "Historical aliased strict_pass_rate field",
-      d_historical_alias_note: "archived P6.2 field equals mean_reward; erratum L14",
-      d_recompute_missing: "not recomputed (episode files missing)",
-      d_proofs_title: "Training step proofs",
-      d_proof_grad: "Gradient global norm",
-      d_proof_params: "Parameter digest",
-      d_proof_logprob: "Max logprob alignment diff",
-      d_proof_mask: "Masked tokens",
-      d_proof_regrade: "Offline regrade exact match",
-      d_finite: "all finite",
-      d_nonzero: "nonzero",
-      d_reload_match: "reload match",
-      d_params: "params",
-      d_tolerance: "tolerance",
-      d_leaks: "leaks",
-      d_passed: "passed",
-      d_exact_all: "all exact",
-      d_compare_title: "Pre / post blind re-evaluation (350 scenarios)",
-      d_compare_note: "Base vs step_1 across mean_reward, strict_pass_rate, false_accept_rate, unnecessary_change_rate and decidable_coverage. strict_pass_rate is the true recomputed outcome.perfect rate.",
-      d_delta_title: "Episode delta breakdown",
-      d_delta_caption: "Episode change counts (improved / regressed / unchanged) by domain",
-      d_explorer_title: "350-episode pre/post explorer",
-      d_filter_domain: "Domain",
-      d_filter_change: "Change",
-      d_search: "Search scenario_id",
-      d_search_placeholder: "e.g. materials_base_0031",
-      d_showing: "Showing {shown} of {total} episodes",
-      d_explorer_caption: "Filtered episode pre/post comparison; click any row to inspect side-by-side base vs step_1",
-      d_detail_title: "Side-by-side episode detail",
-      d_no_selection: "Select an episode row to inspect base vs step_1.",
-      d_delta: "Delta",
-      d_change: "Change",
-      d_false_accept_cap: "False-accept cap applied",
-      d_all: "All",
-      d_materials: "Materials",
-      d_software: "Software",
-      d_overall: "Overall",
-      d_improved: "Improved",
-      d_regressed: "Regressed",
-      d_unchanged: "Unchanged",
-      metric_episode_reward: "episode_reward",
-      metric_stage2_strict_accuracy: "stage2_strict_accuracy",
-      metric_unnecessary_change_rate: "unnecessary_change_rate",
-      metric_false_accept_rate: "false_accept_rate",
-      metric_recheck_precision: "recheck_precision",
-      metric_recheck_recall: "recheck_recall",
-      metric_mean_cost_usd: "mean_cost_usd",
-      metric_mean_latency_s: "mean_latency_s",
-      metric_missed_recheck_rate: "missed_recheck_rate",
-      metric_mischange_rate: "mischange_rate",
-      metric_injected_context_tokens_mean: "injected_context_tokens_mean",
-      metric_mean_reward: "mean_reward",
-      metric_strict_pass_rate: "strict_pass_rate",
-      metric_decidable_coverage: "decidable_coverage"
-    },
-    zh: {
-      eyebrow: "Recheck · 离线实验可视化",
-      subtitle: "单文件、完全离线的交互式报告：单题回放、真实模型归因、记忆消融与单步 RL 重评。",
-      footer: "离线单文件报告 · 零外部资源 · 内嵌数据已脱敏并通过泄漏扫描。",
-      lang_group: "界面语言",
-      theme: "主题",
-      theme_auto: "自动",
-      theme_light: "浅色",
-      theme_dark: "深色",
-      theme_toggle_aria: "切换主题",
-      tab_a: "A · 单题回放",
-      tab_b: "B · P5.2 五臂归因",
-      tab_c: "C · P4.1 记忆消融",
-      tab_d: "D · P6.2 单步 RL",
-      empty_title: "独立模式未加载",
-      empty_body: "此视图需要证据目录或显式覆盖目录。请使用以下命令生成完整报告：",
-      empty_cli_label: "示例命令：",
-      view: "视图",
-      phase_stage1: "第一阶段材料修订",
-      phase_stage2: "第二阶段证据修订",
-      phase_control: "控制面与账本",
-      phase_info: "信息",
-      kpi_claim: "Claim",
-      kpi_claim_sub: "阶段 1 → 阶段 2 [MPa 区间]（证据版本）",
-      kpi_reward: "Reward",
-      kpi_reward_sub: "精确 episode reward",
-      kpi_budget: "工具预算消耗",
-      kpi_budget_sub: "已用 / 初始",
-      kpi_stale: "陈旧写入拦截",
-      kpi_stale_sub: "陈旧写入零成功",
-      succeeded: "成功",
-      prev: "上一步",
-      play: "播放",
-      pause: "暂停",
-      next: "下一步",
-      reset: "重置",
-      step_label: "步骤",
-      progress_label: "时间线步骤",
-      no_steps: "没有可回放的步骤。",
-      inspector_title: "当前步骤脱敏 JSON",
-      diagram_materials_title: "材料依赖与修订状态",
-      diagram_control_title: "控制面与账本状态",
-      legend_links: "实线 = 当前有效证据链接 · 虚线 = 过期/撤销链接",
-      status_active: "有效",
-      status_revoked: "已撤销",
-      status_updated: "已更新",
-      claim: "Claim",
-      evidence_version: "证据版本",
-      changed: "已变更",
-      unchanged: "未变更",
-      harness_actor: "Harness / 执行者",
-      pending_recheck: "待复核集合",
-      sealed_decisions: "已封存决策",
-      active_evidence: "有效证据",
-      inject_review: "注入 / 审阅",
-      inject_messages: "注入消息数",
-      review_readonly: "只读审阅",
-      yes: "是",
-      no: "否",
-      handoff: "交接包",
-      fork: "分支分叉",
-      epoch: "Epoch",
-      budget: "预算",
-      snapshot_files: "快照文件",
-      cursor: "游标",
-      inherited_retry: "继承重试",
-      last_error: "最近错误",
-      stale_log: "陈旧写入拒绝日志（RECHECK_E_EPOCH_STALE）",
-      none_yet: "暂无",
-      control_budget: "控制预算",
-      tool_budget: "工具预算",
-      remaining: "剩余",
-      spent: "已用",
-      paused_yes: "已暂停",
-      paused_no: "运行中",
-      branch: "分支",
-      b_scope_title: "P5.2 范围与成本",
-      b_scope_model: "模型",
-      b_scope_temp: "温度",
-      b_scope_design: "设计",
-      b_aux_short: "辅助 episode",
-      b_scope_cost: "总成本",
-      b_hard_cap: "硬上限",
-      b_scope_blind: "与盲测组重叠",
-      b_bar_title: "五臂指标对比",
-      b_metric_label: "指标",
-      b_bar_table_caption: "各实验臂指标值（含可用 95% CI）",
-      b_table_arm: "实验臂",
-      b_table_value: "值",
-      b_table_ci: "95% CI",
-      b_forest_title: "配对聚类 Bootstrap 95% CI 森林图",
-      b_forest_metric: "指标",
-      b_forest_table_caption: "配对差值及 95% 聚类 Bootstrap 置信区间",
-      b_comparison: "对比",
-      b_arm_a: "臂 A",
-      b_arm_b: "臂 B",
-      b_diff: "差值",
-      b_ci: "95% CI",
-      b_verdict: "判定",
-      b_excludes_zero: "不包含 0",
-      b_crosses_zero: "跨越 0 — 不显著",
-      b_heatmap_title: "12 情景 × 5 实验臂热力图（3 种子平均 reward）",
-      b_heatmap_caption: "3 种子平均 episode reward 热力图；单元格显示平均 reward 与 perfect 计数（perfect / 3）。点击任意单元格查看轨迹钻取。",
-      b_heatmap_note: "蓝色顺序色阶：越浅 = reward 越低，越深 = reward 越高。点击单元格查看下方三个种子的详情。",
-      b_drill_title: "Episode 轨迹钻取",
-      b_drill_hint: "选择一个热力图单元格以查看全部三个种子。",
-      b_aux_title: "辅助干预 episode",
-      b_aux_caption: "与 180 条主实验 episode 分开记录的 3 条辅助干预 episode",
-      b_aux_type: "类型",
-      b_aux_episode: "Episode",
-      b_aux_domain: "领域 / 情景",
-      b_aux_harness: "Harness",
-      b_aux_reward: "Reward",
-      b_aux_summary: "摘要",
-      stage1_score_exact: "阶段 1 精确得分",
-      stage2_score_exact: "阶段 2 精确得分",
-      final_reward: "最终 reward",
-      perfect: "Perfect",
-      tool_calls: "工具调用数",
-      budget_spent: "预算消耗",
-      total_tokens: "总 token 数",
-      cost_usd: "成本（USD）",
-      latency_s: "延迟（秒）",
-      failure_categories: "失败类别",
-      stage1_claims: "阶段 1 Claims",
-      stage2_claims: "阶段 2 Claims",
-      gold: "gold",
-      evidence_issue: "证据问题",
-      c_scope_title: "P4.1 记忆消融范围",
-      c_scripted: "确定性脚本化 harness",
-      c_scenarios: "个情景",
-      c_ablation_seed: "消融随机种子",
-      c_not_llm: "非 LLM 学习结论",
-      c_scope_note: "在脚本化两阶段情景上比较真实 Rust dagmem 0.1.0 投影与 flat-log、no-memory。",
-      c_chart_title: "记忆消融指标对比",
-      c_metric: "指标",
-      c_table_caption: "完整记忆消融汇总表（60 个确定性情景）",
-      c_arm: "实验臂",
-      d_honesty_title: "科学诚实边界 — 仅证明训练闭环可运行",
-      d_claim_scope: "claim_scope",
-      d_hardware: "硬件",
-      d_backend: "后端",
-      d_steps: "训练步数",
-      d_groups: "训练组",
-      d_zero_var: "组内奖励零方差",
-      gpus_rtx3090: "块 RTX 3090 GPU",
-      d_honesty_line: "本次单步运行仅证明端到端 RL 训练闭环可执行，绝不构成训练收益证明；任何训练收益结论都需要多种子、等预算、受控对照。",
-      d_notes_title: "科学诚实声明（源文本）",
-      d_erratum_title: "L14 勘误 — strict_pass_rate 与 mean_reward",
-      d_erratum_body: "历史 P6.2 文件中 strict_pass_rate 字段曾与 mean_reward 同值。下方真正严格通过率按保存轨迹的 outcome.perfect 离线重算：0/350 → 0/350；部分得分题数与 mean_reward 另有变化。",
-      d_table_metric: "指标",
-      d_base: "Base",
-      d_step1: "Step 1",
-      d_note: "说明",
-      d_true_strict: "真正 strict_pass_rate（outcome.perfect）",
-      d_true_strict_note: "由已保存 episode 离线重算，绝不使用历史别名",
-      d_partial: "部分得分 episode 数（final_reward > 0）",
-      d_partial_note: "非零 reward episode 计数",
-      d_mean_reward: "mean_reward",
-      d_mean_reward_note: "封顶后平均 episode reward",
-      d_unnecessary: "unnecessary_change_rate",
-      d_unnecessary_note: "金标准未受影响 claim 在两阶段间发生改判的比例",
-      d_historical_alias: "历史别名字段 strict_pass_rate",
-      d_historical_alias_note: "归档 P6.2 字段等于 mean_reward；勘误 L14",
-      d_recompute_missing: "未重算（缺少 episode 文件）",
-      d_proofs_title: "训练步证明",
-      d_proof_grad: "全局梯度范数",
-      d_proof_params: "参数摘要",
-      d_proof_logprob: "Logprob 对齐最大误差",
-      d_proof_mask: "屏蔽 token 数",
-      d_proof_regrade: "离线重评分精确匹配",
-      d_finite: "全部有限",
-      d_nonzero: "非零",
-      d_reload_match: "重载一致",
-      d_params: "参数",
-      d_tolerance: "容差",
-      d_leaks: "泄漏",
-      d_passed: "通过",
-      d_exact_all: "全部精确",
-      d_compare_title: "盲测前后重评（350 个情景）",
-      d_compare_note: "Base 与 step_1 在 mean_reward、strict_pass_rate、false_accept_rate、unnecessary_change_rate 与 decidable_coverage 上的对比。strict_pass_rate 为按 outcome.perfect 重算的真实值。",
-      d_delta_title: "Episode 变化分解",
-      d_delta_caption: "各领域 episode 变化计数（improved / regressed / unchanged）",
-      d_explorer_title: "350 条 Episode 前后对照浏览器",
-      d_filter_domain: "领域",
-      d_filter_change: "变化",
-      d_search: "搜索 scenario_id",
-      d_search_placeholder: "例如 materials_base_0031",
-      d_showing: "显示 {shown} / {total} 条 episode",
-      d_explorer_caption: "筛选后的 episode 前后对照；点击任意行查看 base 与 step_1 并排详情",
-      d_detail_title: "Episode 并排详情",
-      d_no_selection: "请选择一行 episode 以查看 base 与 step_1 对照。",
-      d_delta: "变化",
-      d_change: "变化类型",
-      d_false_accept_cap: "应用 false-accept 封顶",
-      d_all: "全部",
-      d_materials: "材料",
-      d_software: "软件",
-      d_overall: "总体",
-      d_improved: "提升",
-      d_regressed: "退化",
-      d_unchanged: "未变",
-      metric_episode_reward: "episode_reward",
-      metric_stage2_strict_accuracy: "stage2_strict_accuracy",
-      metric_unnecessary_change_rate: "unnecessary_change_rate",
-      metric_false_accept_rate: "false_accept_rate",
-      metric_recheck_precision: "recheck_precision",
-      metric_recheck_recall: "recheck_recall",
-      metric_mean_cost_usd: "mean_cost_usd",
-      metric_mean_latency_s: "mean_latency_s",
-      metric_missed_recheck_rate: "missed_recheck_rate",
-      metric_mischange_rate: "mischange_rate",
-      metric_injected_context_tokens_mean: "injected_context_tokens_mean",
-      metric_mean_reward: "mean_reward",
-      metric_strict_pass_rate: "strict_pass_rate",
-      metric_decidable_coverage: "decidable_coverage"
-    }
-  };
-
-  function t(key) {
-    var table = I18N[LANG] || I18N.en;
-    if (Object.prototype.hasOwnProperty.call(table, key)) return table[key];
-    if (Object.prototype.hasOwnProperty.call(I18N.en, key)) return I18N.en[key];
-    return key;
-  }
-
-  function metricLabel(key) {
-    var k = "metric_" + key;
-    var value = t(k);
-    return value === k ? key : value;
-  }
+  // -----------------------------------------------------------------------
+  // DOM and formatting helpers
+  // -----------------------------------------------------------------------
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -3330,64 +3783,62 @@ _JS = r"""
     return el("div", { className: "card" + (extraClass ? " " + extraClass : "") }, children);
   }
 
+  function statCard(label, value, sub) {
+    var children = [
+      textEl("div", label, { className: "stat-label" }),
+      textEl("div", value, { className: "stat-value" })
+    ];
+    if (sub) children.push(textEl("div", sub, { className: "stat-sub" }));
+    return el("div", { className: "stat-card" }, children);
+  }
+
+  function kvRow(key, val) {
+    return el("div", { className: "kv-row" }, [
+      textEl("span", key, { className: "kv-key" }),
+      textEl("span", (val === null || val === undefined || val === "") ? "—" : String(val), { className: "kv-val" })
+    ]);
+  }
+
+  function isFiniteNum(v) {
+    return v !== null && v !== undefined && typeof v === "number" && isFinite(v);
+  }
+
   function fmtRatio(v, digits) {
-    if (v === null || v === undefined || typeof v !== "number" || !isFinite(v)) return "—";
+    if (!isFiniteNum(v)) return "—";
     return v.toFixed(digits === undefined ? 4 : digits);
   }
 
   function fmtPct(v, digits) {
-    if (v === null || v === undefined || typeof v !== "number" || !isFinite(v)) return "—";
+    if (!isFiniteNum(v)) return "—";
     return (v * 100).toFixed(digits === undefined ? 1 : digits) + "%";
   }
 
   function fmtUsd(v, digits) {
-    if (v === null || v === undefined || typeof v !== "number" || !isFinite(v)) return "—";
+    if (!isFiniteNum(v)) return "—";
     return "$" + v.toFixed(digits === undefined ? 4 : digits);
   }
 
-  function fmtSec(v) {
-    if (v === null || v === undefined || typeof v !== "number" || !isFinite(v)) return "—";
-    return v.toFixed(2) + " s";
+  function fmtInt(v) {
+    if (v === null || v === undefined || typeof v === "boolean") return "—";
+    var n = Number(v);
+    if (!isFinite(n)) return "—";
+    return Math.round(n).toLocaleString("en-US");
   }
 
-  function fmtMetricValue(fmt, v) {
-    if (v === null || v === undefined) return "—";
-    if (typeof v === "number" && !isFinite(v)) return "—";
-    if (fmt === "pct") return fmtPct(v, 1);
-    if (fmt === "usd") return fmtUsd(v, 4);
-    if (fmt === "sec") return fmtSec(v);
-    if (fmt === "int") return Math.round(Number(v)).toLocaleString("en-US");
-    if (fmt === "num1") return Number(v).toFixed(1);
-    return fmtRatio(v, 4);
+  function fmtSigned(v, digits) {
+    if (!isFiniteNum(v)) return "—";
+    var d = digits === undefined ? 4 : digits;
+    var eps = Math.pow(10, -d) / 2;
+    if (Math.abs(v) < eps) return (0).toFixed(d);
+    return (v > 0 ? "+" : "") + v.toFixed(d);
   }
 
-  function fmtAxisValue(fmt, v) {
-    if (fmt === "pct") return fmtPct(v, 0);
-    if (fmt === "usd") return "$" + Number(v).toFixed(2);
-    if (fmt === "sec") return Number(v).toFixed(1) + "s";
-    if (fmt === "int") return String(Math.round(Number(v)));
-    if (fmt === "num1") return Number(v).toFixed(1);
-    return Number(v).toFixed(2);
-  }
-
-  function fmtSigned(fmt, v) {
-    if (v === null || v === undefined || typeof v !== "number" || !isFinite(v)) return "—";
-    var text = fmtMetricValue(fmt, v);
-    return v > 0 ? "+" + text : text;
-  }
-
-  function metricFormat(metric) {
-    if (metric === "mean_cost_usd") return "usd";
-    if (metric === "mean_latency_s") return "sec";
-    if (metric === "mean_latency_ms") return "num1";
-    if (metric === "injected_context_tokens_mean" || metric === "mean_total_tokens" || metric === "mean_tool_calls") return "num1";
-    return "ratio";
-  }
-
-  function metricFormatP41(metric) {
-    if (metric === "missed_recheck_rate" || metric === "recheck_recall" || metric === "recheck_precision" || metric === "mischange_rate") return "pct";
-    if (metric === "injected_context_tokens_mean" || metric === "tool_output_tokens_mean" || metric === "access_mean" || metric === "mean_latency_ms") return "num1";
-    return "int";
+  function fmtBound(v, digits) {
+    if (!isFiniteNum(v)) return "—";
+    var d = digits === undefined ? 4 : digits;
+    var eps = Math.pow(10, -d) / 2;
+    if (Math.abs(v) < eps) return (0).toFixed(d);
+    return (v > 0 ? "+" : "") + v.toFixed(d);
   }
 
   function niceMax(value) {
@@ -3409,8 +3860,18 @@ _JS = r"""
     return Math.round(nice * mag * 1e9) / 1e9;
   }
 
+  function axisTick(fmt, v) {
+    if (fmt === "ratio2") return Number(v).toFixed(2);
+    if (fmt === "pct") return (Number(v) * 100).toFixed(0) + "%";
+    if (fmt === "int") return String(Math.round(Number(v)));
+    if (fmt === "num1") return Number(v).toFixed(1);
+    if (fmt === "fixed4") return Number(v).toFixed(4);
+    if (fmt === "fixed3") return Number(v).toFixed(3);
+    return String(v);
+  }
+
   function legend(items) {
-    return el("div", { className: "legend" }, items.map(function (item) {
+    return el("div", { className: "legend" }, (items || []).map(function (item) {
       return el("span", { className: "legend-item" }, [
         el("span", { className: "legend-swatch " + item.swatch }),
         textEl("span", item.label)
@@ -3443,13 +3904,13 @@ _JS = r"""
     table.appendChild(thead);
     var tbody = document.createElement("tbody");
     (opts.rows || []).forEach(function (row, rIdx) {
-      var tr = document.createElement("tr");
+      var trEl = document.createElement("tr");
       if (opts.rowClass) {
         var cls = opts.rowClass(rIdx);
-        if (cls) tr.className = cls;
+        if (cls) trEl.className = cls;
       }
       if (opts.onRowClick) {
-        tr.addEventListener("click", function (event) {
+        trEl.addEventListener("click", function (event) {
           if (event.target && event.target.tagName === "BUTTON") return;
           opts.onRowClick(rIdx);
         });
@@ -3465,725 +3926,22 @@ _JS = r"""
         if (clsList.length) cellEl.className = clsList.join(" ");
         if (cell && typeof cell === "object" && cell.nodeType) cellEl.appendChild(cell);
         else cellEl.textContent = (cell === null || cell === undefined) ? "—" : String(cell);
-        tr.appendChild(cellEl);
+        trEl.appendChild(cellEl);
       });
-      tbody.appendChild(tr);
+      tbody.appendChild(trEl);
     });
     table.appendChild(tbody);
     wrapper.appendChild(table);
     return wrapper;
   }
 
-  function kpiCard(label, value, sub) {
+  function emptyNote(titleText, bodyText, command) {
     var children = [
-      textEl("div", label, { className: "kpi-label" }),
-      textEl("div", value, { className: "kpi-value num" })
+      textEl("h3", titleText),
+      textEl("p", bodyText, { className: "muted" })
     ];
-    if (sub) children.push(textEl("div", sub, { className: "kpi-sub" }));
-    return el("div", { className: "kpi-card" }, children);
-  }
-
-  function emptyState(view, command) {
-    return el("div", { className: "empty-state" }, [
-      textEl("h2", t("empty_title") + " — " + t("view") + " " + view),
-      textEl("p", t("empty_body"), { className: "muted" }),
-      textEl("p", t("empty_cli_label"), { className: "note-small" }),
-      textEl("pre", command, { className: "mono" })
-    ]);
-  }
-
-  function drawVerticalBars(host, opts) {
-    clear(host);
-    var W = 760;
-    var H = 340;
-    var margin = { l: 68, r: 22, t: 26, b: 78 };
-    var plotW = W - margin.l - margin.r;
-    var plotH = H - margin.t - margin.b;
-    var items = opts.items || [];
-    var maxVal = 0;
-    items.forEach(function (it) {
-      if (it.value !== null && it.value !== undefined && isFinite(it.value)) maxVal = Math.max(maxVal, Number(it.value));
-      if (it.ciHigh !== null && it.ciHigh !== undefined && isFinite(it.ciHigh)) maxVal = Math.max(maxVal, Number(it.ciHigh));
-    });
-    var axisMax = opts.maxOverride || niceMax(maxVal);
-    if (!(axisMax > 0)) axisMax = 1;
-    var root = sEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": opts.ariaLabel, class: "chart-svg" });
-    var ticks = 4;
-    for (var ti = 0; ti <= ticks; ti++) {
-      var tv = axisMax * ti / ticks;
-      var gy = margin.t + plotH - (tv / axisMax) * plotH;
-      root.appendChild(sEl("line", { x1: margin.l, y1: gy, x2: margin.l + plotW, y2: gy, class: ti === 0 ? "axis-line" : "gridline" }));
-      sText(root, margin.l - 8, gy + 4, fmtAxisValue(opts.fmt, tv), { "text-anchor": "end", class: "tick-text" });
-    }
-    var band = plotW / Math.max(1, items.length);
-    var barW = Math.min(24, band * 0.42);
-    items.forEach(function (it, idx) {
-      var cx = margin.l + band * (idx + 0.5);
-      var group = sEl("g", {});
-      var tip = sEl("title", {});
-      tip.textContent = it.tooltip || "";
-      group.appendChild(tip);
-      var baseline = margin.t + plotH;
-      if (it.value === null || it.value === undefined || !isFinite(it.value)) {
-        sText(group, cx, baseline - 10, "NA", { "text-anchor": "middle", class: "value-label-muted" });
-      } else {
-        var v = Math.max(0, Number(it.value));
-        var barH = Math.max(0, (v / axisMax) * plotH);
-        var yTop = baseline - barH;
-        var xLeft = cx - barW / 2;
-        var r = Math.min(4, barH);
-        var pathD;
-        if (barH <= 0.6) {
-          pathD = "M" + xLeft + " " + baseline + " h" + barW;
-        } else {
-          pathD = "M" + xLeft + " " + baseline +
-            " L" + xLeft + " " + (yTop + r) +
-            " Q" + xLeft + " " + yTop + " " + (xLeft + r) + " " + yTop +
-            " L" + (xLeft + barW - r) + " " + yTop +
-            " Q" + (xLeft + barW) + " " + yTop + " " + (xLeft + barW) + " " + (yTop + r) +
-            " L" + (xLeft + barW) + " " + baseline + " Z";
-        }
-        group.appendChild(sEl("path", { d: pathD, class: "fill-s" + (it.series || 1) }));
-        sText(group, cx, Math.max(margin.t + 10, yTop - 5), fmtMetricValue(opts.fmt, v), { "text-anchor": "middle", class: "value-label" });
-        if (it.ciLow !== null && it.ciLow !== undefined && it.ciHigh !== null && it.ciHigh !== undefined &&
-            isFinite(it.ciLow) && isFinite(it.ciHigh) && Number(it.ciHigh) > Number(it.ciLow)) {
-          var yHi = baseline - (Math.max(0, Number(it.ciHigh)) / axisMax) * plotH;
-          var yLo = baseline - (Math.max(0, Number(it.ciLow)) / axisMax) * plotH;
-          var cap = Math.min(9, barW * 0.45);
-          group.appendChild(sEl("line", { x1: cx, y1: yHi, x2: cx, y2: yLo, class: "whisker" }));
-          group.appendChild(sEl("line", { x1: cx - cap, y1: yHi, x2: cx + cap, y2: yHi, class: "whisker" }));
-          group.appendChild(sEl("line", { x1: cx - cap, y1: yLo, x2: cx + cap, y2: yLo, class: "whisker" }));
-        }
-      }
-      var lines = it.labelLines || [it.label || ""];
-      lines.forEach(function (line, li) {
-        sText(group, cx, baseline + 18 + li * 14, line, { "text-anchor": "middle", class: "axis-label" });
-      });
-      root.appendChild(group);
-    });
-    host.appendChild(root);
-  }
-
-  function drawForestPlot(host, opts) {
-    clear(host);
-    var rows = opts.rows || [];
-    var W = 760;
-    var rowH = 46;
-    var margin = { l: 178, r: 232, t: 34, b: 28 };
-    var count = Math.max(1, rows.length);
-    var H = margin.t + count * rowH + margin.b;
-    var plotX0 = margin.l;
-    var plotX1 = W - margin.r;
-    var plotW = plotX1 - plotX0;
-    var root = sEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": opts.ariaLabel, class: "chart-svg" });
-    var vals = [0];
-    rows.forEach(function (r) {
-      if (r.diff !== null && r.diff !== undefined && isFinite(r.diff)) vals.push(Number(r.diff));
-      if (r.lo !== null && r.lo !== undefined && isFinite(r.lo)) vals.push(Number(r.lo));
-      if (r.hi !== null && r.hi !== undefined && isFinite(r.hi)) vals.push(Number(r.hi));
-    });
-    var minV = Math.min.apply(null, vals);
-    var maxV = Math.max.apply(null, vals);
-    var span = maxV - minV;
-    if (!(span > 1e-12)) {
-      minV = -0.1;
-      maxV = 0.1;
-      span = 0.2;
-    }
-    var pad = span * 0.12;
-    var domMin = minV - pad;
-    var domMax = maxV + pad;
-    function xPos(v) {
-      return plotX0 + ((Number(v) - domMin) / (domMax - domMin)) * plotW;
-    }
-    var plotTop = margin.t;
-    var plotBottom = margin.t + count * rowH;
-    var tickCount = 4;
-    for (var ti = 0; ti <= tickCount; ti++) {
-      var tv = domMin + ((domMax - domMin) * ti) / tickCount;
-      var gx = xPos(tv);
-      root.appendChild(sEl("line", { x1: gx, y1: plotTop - 10, x2: gx, y2: plotBottom, class: "gridline" }));
-      sText(root, gx, plotBottom + 16, fmtAxisValue(opts.fmt, tv), { "text-anchor": "middle", class: "tick-text" });
-    }
-    var zeroX = xPos(0);
-    root.appendChild(sEl("line", { x1: zeroX, y1: plotTop - 12, x2: zeroX, y2: plotBottom, class: "zero-line" }));
-    sText(root, zeroX, plotTop - 16, "0", { "text-anchor": "middle", class: "tick-text" });
-    rows.forEach(function (r, idx) {
-      var cy = plotTop + idx * rowH + rowH / 2;
-      var g = sEl("g", {});
-      var tip = sEl("title", {});
-      tip.textContent = r.tooltip || "";
-      g.appendChild(tip);
-      sText(g, 8, cy + 4, r.label, { class: "axis-label" });
-      var valid = r.diff !== null && r.diff !== undefined && isFinite(r.diff);
-      if (!valid) {
-        sText(g, plotX0 + 10, cy + 4, "NA", { class: "value-label-muted" });
-      } else {
-        var lo = (r.lo === null || r.lo === undefined || !isFinite(r.lo)) ? Number(r.diff) : Number(r.lo);
-        var hi = (r.hi === null || r.hi === undefined || !isFinite(r.hi)) ? Number(r.diff) : Number(r.hi);
-        var xLo = xPos(Math.min(lo, hi));
-        var xHi = xPos(Math.max(lo, hi));
-        g.appendChild(sEl("line", { x1: xLo, y1: cy, x2: xHi, y2: cy, class: "forest-ci" }));
-        g.appendChild(sEl("line", { x1: xLo, y1: cy - 5, x2: xLo, y2: cy + 5, class: "forest-ci" }));
-        g.appendChild(sEl("line", { x1: xHi, y1: cy - 5, x2: xHi, y2: cy + 5, class: "forest-ci" }));
-        g.appendChild(sEl("circle", { cx: xPos(Number(r.diff)), cy: cy, r: 5, class: "forest-dot" }));
-      }
-      var excludesZero = valid && (
-        (r.lo !== null && r.lo !== undefined && isFinite(r.lo) && Number(r.lo) > 0) ||
-        (r.hi !== null && r.hi !== undefined && isFinite(r.hi) && Number(r.hi) < 0)
-      );
-      var rightX = plotX1 + 12;
-      var diffText = valid
-        ? "Δ " + fmtSigned(opts.fmt, r.diff) + " [" + fmtMetricValue(opts.fmt, r.lo) + ", " + fmtMetricValue(opts.fmt, r.hi) + "]"
-        : "NA";
-      sText(g, rightX, cy - 2, diffText, { class: "value-label" });
-      var verdictText = valid ? (excludesZero ? t("b_excludes_zero") : t("b_crosses_zero")) : "NA";
-      var pillW = Math.min(215, Math.max(52, verdictText.length * 5.9 + 14));
-      g.appendChild(sEl("rect", { x: rightX - 1, y: cy + 6, width: pillW, height: 17, rx: 8.5, class: excludesZero ? "pill-ok" : "pill-warn" }));
-      sText(g, rightX + 5, cy + 18, verdictText, { class: excludesZero ? "pill-text-ok" : "pill-text-warn" });
-      root.appendChild(g);
-    });
-    host.appendChild(root);
-  }
-
-  function drawPairedHorizontalBars(host, opts) {
-    clear(host);
-    var items = opts.items || [];
-    var W = 460;
-    var rowH = 44;
-    var margin = { l: 132, r: 50, t: 38, b: 16 };
-    var H = margin.t + Math.max(1, items.length) * rowH + margin.b;
-    var plotW = W - margin.l - margin.r;
-    var plotH = Math.max(1, items.length) * rowH;
-    var maxVal = 0;
-    items.forEach(function (it) {
-      [it.base, it.step1].forEach(function (v) {
-        if (v !== null && v !== undefined && isFinite(v)) maxVal = Math.max(maxVal, Number(v));
-      });
-    });
-    var axisMax = Math.min(1, Math.max(0.1, Math.ceil(maxVal * 10) / 10));
-    var root = sEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": opts.ariaLabel, class: "chart-svg" });
-    for (var ti = 0; ti <= 4; ti++) {
-      var tv = axisMax * ti / 4;
-      var gx = margin.l + (tv / axisMax) * plotW;
-      root.appendChild(sEl("line", { x1: gx, y1: margin.t - 8, x2: gx, y2: margin.t + plotH, class: ti === 0 ? "axis-line" : "gridline" }));
-      sText(root, gx, margin.t - 14, fmtPct(tv, 0), { "text-anchor": "middle", class: "tick-text" });
-    }
-    function barPath(x0, y0, width, height, radius) {
-      if (!(width > 0.5)) return "M" + x0 + " " + y0 + " h0";
-      var r = Math.min(radius, width);
-      return "M" + x0 + " " + y0 +
-        " L" + (x0 + width - r) + " " + y0 +
-        " Q" + (x0 + width) + " " + y0 + " " + (x0 + width) + " " + (y0 + r) +
-        " L" + (x0 + width) + " " + (y0 + height - r) +
-        " Q" + (x0 + width) + " " + (y0 + height) + " " + (x0 + width - r) + " " + (y0 + height) +
-        " L" + x0 + " " + (y0 + height) + " Z";
-    }
-    items.forEach(function (it, idx) {
-      var rowTop = margin.t + idx * rowH;
-      var g = sEl("g", {});
-      var tip = sEl("title", {});
-      tip.textContent = it.label + " — " + t("d_base") + ": " + fmtPct(it.base, 2) + " · " + t("d_step1") + ": " + fmtPct(it.step1, 2);
-      g.appendChild(tip);
-      sText(g, 8, rowTop + 24, it.label, { class: "axis-label" });
-      var baseVal = (it.base === null || it.base === undefined || !isFinite(it.base)) ? 0 : Math.max(0, Number(it.base));
-      var stepVal = (it.step1 === null || it.step1 === undefined || !isFinite(it.step1)) ? 0 : Math.max(0, Number(it.step1));
-      var baseW = (baseVal / axisMax) * plotW;
-      var stepW = (stepVal / axisMax) * plotW;
-      g.appendChild(sEl("path", { d: barPath(margin.l, rowTop + 8, baseW, 10, 4), class: "fill-s1" }));
-      g.appendChild(sEl("path", { d: barPath(margin.l, rowTop + 22, stepW, 10, 4), class: "fill-s2" }));
-      sText(g, Math.min(W - 4, margin.l + baseW + 5), rowTop + 17, fmtPct(it.base, 1), { class: "value-label" });
-      sText(g, Math.min(W - 4, margin.l + stepW + 5), rowTop + 31, fmtPct(it.step1, 1), { class: "value-label" });
-      root.appendChild(g);
-    });
-    host.appendChild(root);
-  }
-
-  function drawDeltaBars(host, opts) {
-    clear(host);
-    var groups = opts.groups || [];
-    var W = 760;
-    var H = 310;
-    var margin = { l: 56, r: 22, t: 26, b: 58 };
-    var plotW = W - margin.l - margin.r;
-    var plotH = H - margin.t - margin.b;
-    var maxVal = 0;
-    groups.forEach(function (g) {
-      maxVal = Math.max(maxVal, Number(g.improved || 0), Number(g.regressed || 0), Number(g.unchanged || 0));
-    });
-    var axisMax = niceMax(maxVal);
-    var root = sEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": opts.ariaLabel, class: "chart-svg" });
-    for (var ti = 0; ti <= 4; ti++) {
-      var tv = axisMax * ti / 4;
-      var gy = margin.t + plotH - (tv / axisMax) * plotH;
-      root.appendChild(sEl("line", { x1: margin.l, y1: gy, x2: margin.l + plotW, y2: gy, class: ti === 0 ? "axis-line" : "gridline" }));
-      sText(root, margin.l - 8, gy + 4, tickLabelCount(tv), { "text-anchor": "end", class: "tick-text" });
-    }
-    var band = plotW / Math.max(1, groups.length);
-    var groupW = Math.min(170, band * 0.62);
-    var barW = Math.min(24, (groupW - 4) / 3);
-    var seriesDefs = [
-      { key: "improved", cls: "fill-good", tone: "ok" },
-      { key: "regressed", cls: "fill-danger", tone: "danger" },
-      { key: "unchanged", cls: "fill-neutral", tone: "muted" }
-    ];
-    groups.forEach(function (g, idx) {
-      var center = margin.l + band * (idx + 0.5);
-      var totalW = barW * 3 + 4;
-      var startX = center - totalW / 2;
-      seriesDefs.forEach(function (sd, si) {
-        var value = Number(g[sd.key] || 0);
-        var barH = (value / axisMax) * plotH;
-        var x0 = startX + si * (barW + 2);
-        var yTop = margin.t + plotH - barH;
-        var r = Math.min(4, barH);
-        var pathD;
-        if (barH <= 0.6) {
-          pathD = "M" + x0 + " " + (margin.t + plotH) + " h" + barW;
-        } else {
-          pathD = "M" + x0 + " " + (margin.t + plotH) +
-            " L" + x0 + " " + (yTop + r) +
-            " Q" + x0 + " " + yTop + " " + (x0 + r) + " " + yTop +
-            " L" + (x0 + barW - r) + " " + yTop +
-            " Q" + (x0 + barW) + " " + yTop + " " + (x0 + barW) + " " + (yTop + r) +
-            " L" + (x0 + barW) + " " + (margin.t + plotH) + " Z";
-        }
-        var cell = sEl("g", {});
-        var tip = sEl("title", {});
-        tip.textContent = g.label + " · " + t("d_" + sd.key) + ": " + value;
-        cell.appendChild(tip);
-        cell.appendChild(sEl("path", { d: pathD, class: sd.cls }));
-        sText(cell, x0 + barW / 2, Math.max(margin.t + 10, yTop - 4), String(value), { "text-anchor": "middle", class: "value-label" });
-        root.appendChild(cell);
-      });
-      sText(root, center, margin.t + plotH + 20, g.label, { "text-anchor": "middle", class: "axis-label" });
-    });
-    host.appendChild(root);
-  }
-
-  function tickLabelCount(v) {
-    var rounded = Math.round(v);
-    if (Math.abs(v - rounded) < 1e-6) return String(rounded);
-    return v.toFixed(1);
-  }
-
-  // -----------------------------------------------------------------------
-  // Header, tabs, theme, language
-  // -----------------------------------------------------------------------
-
-  var tabButtons = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
-  var panelSections = Array.prototype.slice.call(document.querySelectorAll('[role="tabpanel"]'));
-
-  function applyTheme() {
-    var root = document.documentElement;
-    if (THEME === "auto") {
-      document.documentElement.style.colorScheme = "light dark";
-      document.documentElement.removeAttribute("data-theme");
-    } else {
-      document.documentElement.style.colorScheme = THEME;
-      document.documentElement.setAttribute("data-theme", THEME);
-    }
-    applyThemeLabel();
-  }
-
-  function applyThemeLabel() {
-    var btn = document.getElementById("theme-toggle");
-    if (!btn) return;
-    btn.textContent = t("theme") + ": " + t("theme_" + THEME);
-    btn.setAttribute("aria-label", t("theme_toggle_aria") + ": " + t("theme_" + THEME));
-  }
-
-  function applyStaticI18n() {
-    Array.prototype.slice.call(document.querySelectorAll("[data-i18n]")).forEach(function (node) {
-      var key = node.getAttribute("data-i18n");
-      var value = t(key);
-      if (value) node.textContent = value;
-    });
-    var enBtn = document.getElementById("lang-en");
-    var zhBtn = document.getElementById("lang-zh");
-    if (enBtn) enBtn.setAttribute("aria-pressed", LANG === "en" ? "true" : "false");
-    if (zhBtn) zhBtn.setAttribute("aria-pressed", LANG === "zh" ? "true" : "false");
-    var group = document.getElementById("lang-group");
-    if (group) group.setAttribute("aria-label", t("lang_group"));
-    document.documentElement.setAttribute("lang", LANG === "zh" ? "zh-CN" : "en");
-    document.documentElement.setAttribute("data-lang", LANG);
-    applyThemeLabel();
-  }
-
-  function ensureRendered(view) {
-    if (rendered[view]) return;
-    var container = document.getElementById("panel-" + view.toLowerCase() + "-inner");
-    if (!container) return;
-    rendered[view] = true;
-    if (view === "A") renderViewA(container);
-    else if (view === "B") renderViewB(container);
-    else if (view === "C") renderViewC(container);
-    else if (view === "D") renderViewD(container);
-  }
-
-  function activateView(view, focusTab) {
-    if (VIEW_IDS.indexOf(view) < 0) view = "A";
-    if (view !== "A" && viewAState.playing) stopViewAPlay();
-    activeView = view;
-    tabButtons.forEach(function (tab) {
-      var on = tab.getAttribute("data-view") === view;
-      tab.setAttribute("aria-selected", on ? "true" : "false");
-      tab.tabIndex = on ? 0 : -1;
-      if (on && focusTab) tab.focus();
-    });
-    panelSections.forEach(function (panel) {
-      var id = panel.id.replace("panel-", "");
-      if (id === view.toLowerCase()) panel.removeAttribute("hidden");
-      else panel.setAttribute("hidden", "until-found");
-    });
-    ensureRendered(view);
-  }
-
-  // -----------------------------------------------------------------------
-  // View A — single-episode replay
-  // -----------------------------------------------------------------------
-
-  function stepTitle(step) {
-    if (LANG === "zh") return step.title_zh || step.title || step.id;
-    return step.title || step.id;
-  }
-
-  function stopViewAPlay() {
-    if (viewAState.timer !== null) {
-      window.clearInterval(viewAState.timer);
-      viewAState.timer = null;
-    }
-    viewAState.playing = false;
-  }
-
-  function startViewAPlay(player, va) {
-    var steps = va.steps || [];
-    if (steps.length <= 1) return;
-    if (viewAState.step >= steps.length - 1) viewAState.step = 0;
-    stopViewAPlay();
-    viewAState.playing = true;
-    renderViewAPlayer(player, va);
-    viewAState.timer = window.setInterval(function () {
-      if (!viewAState.playing) return;
-      if (viewAState.step >= steps.length - 1) {
-        stopViewAPlay();
-        renderViewAPlayer(player, va);
-        return;
-      }
-      viewAState.step += 1;
-      renderViewAPlayer(player, va);
-    }, 1500);
-  }
-
-  function formatIdList(list) {
-    if (!Array.isArray(list) || !list.length) return "—";
-    return "[" + list.join(", ") + "]";
-  }
-
-  function drawDependencySvg(host, step, ariaLabel) {
-    clear(host);
-    var W = 760;
-    var H = 300;
-    var state = step.state || {};
-    var claims = state.claims || {};
-    var inst1 = state.inst_1 || { version: "v1", revoked: false, status: "active" };
-    var inst2 = state.inst_2 || { version: "v1", revoked: false, status: "active" };
-    var root = sEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": ariaLabel, class: "chart-svg" });
-    var instBoxes = {
-      inst_1: { x: 120, y: 22, w: 220, h: 74 },
-      inst_2: { x: 480, y: 22, w: 220, h: 74 }
-    };
-    var claimOrder = Object.keys(claims).sort();
-    if (!claimOrder.length) claimOrder = ["A", "B", "C"];
-    var claimBoxes = {};
-    var startX = 30;
-    var gap = 8;
-    var totalW = W - 60;
-    var boxW = (totalW - gap * (claimOrder.length - 1)) / claimOrder.length;
-    claimOrder.forEach(function (cid, idx) {
-      claimBoxes[cid] = { x: startX + idx * (boxW + gap), y: 176, w: boxW, h: 98 };
-    });
-    function nodeClass(inst) {
-      if (inst.revoked) return "node-box node-box-revoked";
-      if (inst.status === "updated" || inst.version === "v2") return "node-box node-box-updated";
-      return "node-box";
-    }
-    function drawInstNode(name, data) {
-      var box = instBoxes[name];
-      var g = sEl("g", {});
-      g.appendChild(sEl("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: 12, class: nodeClass(data) }));
-      sText(g, box.x + 14, box.y + 24, name, { class: "node-title" });
-      var verText = (data.supersedes ? data.supersedes + " → " + data.version : data.version) + " reports";
-      sText(g, box.x + 14, box.y + 43, "version " + verText, { class: "node-sub" });
-      var statusLabel = data.revoked ? t("status_revoked") : ((data.status === "updated" || data.version === "v2") ? t("status_updated") : t("status_active"));
-      var tone = data.revoked ? "danger" : "ok";
-      g.appendChild(sEl("rect", { x: box.x + 14, y: box.y + 50, width: Math.min(box.w - 28, 10 + statusLabel.length * 6.4), height: 17, rx: 8.5, class: "pill-" + tone }));
-      sText(g, box.x + 21, box.y + 62, statusLabel, { class: "pill-text-" + tone });
-      root.appendChild(g);
-    }
-    claimOrder.forEach(function (cid) {
-      var claim = claims[cid] || {};
-      var instName = cid === "C" ? "inst_2" : "inst_1";
-      var instBox = instBoxes[instName];
-      var box = claimBoxes[cid];
-      var instData = instName === "inst_1" ? inst1 : inst2;
-      var x1 = instBox.x + instBox.w / 2 + (instName === "inst_1" ? (cid === "A" ? -24 : 24) : 0);
-      var y1 = instBox.y + instBox.h;
-      var x2 = box.x + box.w / 2;
-      var y2 = box.y;
-      var claimVer = claim.version || "v1";
-      var matches = (claimVer === instData.version) && !instData.revoked;
-      var edgeClass = matches ? "edge edge-active" : (instData.revoked ? "edge edge-danger" : "edge edge-warn");
-      var d = "M" + x1 + " " + y1 + " C" + x1 + " " + (y1 + 42) + ", " + x2 + " " + (y2 - 42) + ", " + x2 + " " + y2;
-      root.appendChild(sEl("path", { d: d, class: edgeClass }));
-    });
-    drawInstNode("inst_1", inst1);
-    drawInstNode("inst_2", inst2);
-    claimOrder.forEach(function (cid) {
-      var claim = claims[cid] || {};
-      var box = claimBoxes[cid];
-      var g = sEl("g", {});
-      g.appendChild(sEl("rect", { x: box.x, y: box.y, width: box.w, height: box.h, rx: 12, class: "node-box" }));
-      sText(g, box.x + 12, box.y + 22, t("claim") + " " + cid, { class: "node-title" });
-      var verdict = String(claim.verdict || "—");
-      var tone = verdict === "accept" ? "ok" : (verdict === "defer" ? "warn" : "danger");
-      var pillW = Math.min(box.w - 24, Math.max(46, 14 + verdict.length * 6.4));
-      g.appendChild(sEl("rect", { x: box.x + box.w - pillW - 10, y: box.y + 8, width: pillW, height: 18, rx: 9, class: "pill-" + tone }));
-      sText(g, box.x + box.w - pillW - 3, box.y + 21, verdict, { class: "pill-text-" + tone });
-      var interval = (claim.low !== null && claim.low !== undefined && claim.high !== null && claim.high !== undefined)
-        ? "[" + claim.low + ", " + claim.high + "] MPa" : "—";
-      sText(g, box.x + 12, box.y + 45, interval, { class: "node-sub" });
-      sText(g, box.x + 12, box.y + 63, t("evidence_version") + " " + (claim.version || "—"), { class: "node-sub" });
-      var changeText = claim.changed ? t("changed") : t("unchanged");
-      g.appendChild(sEl("rect", { x: box.x + 12, y: box.y + 72, width: Math.min(box.w - 24, Math.max(42, 12 + changeText.length * 6.4)), height: 17, rx: 8.5, class: claim.changed ? "pill-warn" : "pill-muted" }));
-      sText(g, box.x + 19, box.y + 84, changeText, { class: claim.changed ? "pill-text-warn" : "pill-text-muted" });
-      root.appendChild(g);
-    });
-    sText(root, 16, 292, t("legend_links"), { class: "axis-label" });
-    host.appendChild(root);
-  }
-
-  function drawControlSvg(host, step) {
-    clear(host);
-    var state = step.state || {};
-    var W = 760;
-    var rows = [];
-    rows.push([t("harness_actor"), String(state.harness || "—") + " · " + String(state.actor || "—") + " · " + t("branch") + " " + String(state.branch || "main"), false]);
-    rows.push([t("pending_recheck"), formatIdList(state.pending_recheck_ids), true]);
-    rows.push([t("sealed_decisions"), formatIdList(state.sealed_decision_ids), true]);
-    rows.push([t("active_evidence"), formatIdList(state.active_evidence_ids), true]);
-    rows.push([t("inject_review"), t("inject_messages") + ": " + (state.inject_messages_count || 0) + " · " + t("review_readonly") + ": " + (state.review_readonly ? t("yes") : t("no")), false]);
-    if (state.handoff) {
-      var h = state.handoff;
-      rows.push([t("handoff"),
-        String(h.from_actor || "—") + " → " + String(h.to_actor || "—") + " · " + t("epoch") + " " + (h.epoch !== undefined && h.epoch !== null ? h.epoch : "—") +
-        " · " + t("budget") + " " + (h.remaining_budget !== undefined && h.remaining_budget !== null ? h.remaining_budget : "—") +
-        " · " + t("snapshot_files") + " " + (h.workspace_snapshot_file_count !== undefined ? h.workspace_snapshot_file_count : "—"), false]);
-    }
-    if (state.fork) {
-      var f = state.fork;
-      rows.push([t("fork"),
-        String(f.new_branch_id || "—") + " · " + t("epoch") + " " + (f.new_branch_epoch !== undefined && f.new_branch_epoch !== null ? f.new_branch_epoch : "—") +
-        " · " + t("cursor") + " " + (f.new_branch_event_cursor !== undefined && f.new_branch_event_cursor !== null ? f.new_branch_event_cursor : "—") +
-        " · " + t("inherited_retry") + " " + (f.inherited_retry_count !== undefined && f.inherited_retry_count !== null ? f.inherited_retry_count : "—"), false]);
-    }
-    if (state.last_error) {
-      rows.push([t("last_error"), String(state.last_error) + (state.last_error_phase ? " (" + state.last_error_phase + ")" : ""), true]);
-    }
-    var stale = state.stale_rejections || [];
-    var staleLines = [];
-    stale.forEach(function (item, idx) {
-      if (item && typeof item === "object") {
-        staleLines.push("#" + (idx + 1) + " " + (item.error_code || "RECHECK_E_EPOCH_STALE") + " · " + (item.stage || "—"));
-      } else {
-        staleLines.push("#" + (idx + 1) + " " + String(item));
-      }
-    });
-    var H = 118 + rows.length * 24 + (state.last_error ? 6 : 0) + 4 + 18 + Math.max(1, staleLines.length) * 16 + 14;
-    var root = sEl("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": t("diagram_control_title"), class: "chart-svg" });
-    sText(root, 16, 28, t("epoch"), { class: "axis-label" });
-    sText(root, 70, 33, String(state.epoch !== undefined && state.epoch !== null ? state.epoch : "—"), { class: "node-title", "font-size": 24 });
-    var pausedLabel = state.paused ? t("paused_yes") : t("paused_no");
-    var pausedTone = state.paused ? "warn" : "ok";
-    root.appendChild(sEl("rect", { x: 130, y: 12, width: Math.min(220, Math.max(60, 14 + pausedLabel.length * 6.6)), height: 20, rx: 10, class: "pill-" + pausedTone }));
-    sText(root, 137, 26, pausedLabel, { class: "pill-text-" + pausedTone });
-    var cb = state.control_budget || { initial: 0, remaining: 0 };
-    var initial = Number(cb.initial || 0);
-    var remaining = Number(cb.remaining !== undefined && cb.remaining !== null ? cb.remaining : 0);
-    var ratio = initial > 0 ? Math.max(0, Math.min(1, remaining / initial)) : 0;
-    sText(root, 16, 62, t("control_budget"), { class: "axis-label" });
-    var barX = 130;
-    var barY = 51;
-    var barW = 330;
-    var barH = 14;
-    root.appendChild(sEl("rect", { x: barX, y: barY, width: barW, height: barH, rx: 7, class: "node-box" }));
-    root.appendChild(sEl("rect", { x: barX, y: barY, width: Math.max(0, barW * ratio), height: barH, rx: 7, class: "fill-accent" }));
-    sText(root, barX + barW + 10, 62, remaining + " / " + initial + " " + t("remaining"), { class: "value-label" });
-    var tb = state.tool_budget || { initial: 0, spent: 0 };
-    sText(root, 16, 86, t("tool_budget"), { class: "axis-label" });
-    sText(root, 130, 86, (tb.spent !== undefined && tb.spent !== null ? tb.spent : 0) + " / " + (tb.initial !== undefined && tb.initial !== null ? tb.initial : 0) + " " + t("spent"), { class: "value-label" });
-    var y = 118;
-    rows.forEach(function (row) {
-      sText(root, 16, y, row[0], { class: "axis-label" });
-      var text = String(row[1]);
-      if (text.length > 92) text = text.slice(0, 91) + "…";
-      sText(root, 130, y, text, { class: (row[2] ? "node-sub mono" : "value-label mono") });
-      y += 24;
-    });
-    if (state.last_error) y += 6;
-    y += 4;
-    sText(root, 16, y, t("stale_log"), { class: "axis-label" });
-    y += 18;
-    if (!staleLines.length) {
-      sText(root, 24, y, t("none_yet"), { class: "node-sub" });
-    } else {
-      staleLines.forEach(function (line) {
-        sText(root, 24, y, line, { class: "pill-text-danger mono" });
-        y += 16;
-      });
-    }
-    host.appendChild(root);
-  }
-
-  function renderViewAPlayer(player, va) {
-    clear(player);
-    var steps = va.steps || [];
-    if (!steps.length) {
-      player.appendChild(textEl("p", t("no_steps"), { className: "muted" }));
-      return;
-    }
-    if (viewAState.step >= steps.length) viewAState.step = 0;
-    var step = steps[viewAState.step];
-    var controls = el("div", { className: "controls-row" });
-    var prevBtn = el("button", { type: "button", className: "btn", text: t("prev"), disabled: viewAState.step === 0 });
-    prevBtn.addEventListener("click", function () {
-      viewAState.step = Math.max(0, viewAState.step - 1);
-      renderViewAPlayer(player, va);
-    });
-    var playBtn = el("button", { type: "button", className: "btn btn-primary", text: viewAState.playing ? t("pause") : t("play") });
-    playBtn.addEventListener("click", function () {
-      if (viewAState.playing) {
-        stopViewAPlay();
-        renderViewAPlayer(player, va);
-      } else {
-        startViewAPlay(player, va);
-      }
-    });
-    var nextBtn = el("button", { type: "button", className: "btn", text: t("next"), disabled: viewAState.step === steps.length - 1 });
-    nextBtn.addEventListener("click", function () {
-      viewAState.step = Math.min(steps.length - 1, viewAState.step + 1);
-      renderViewAPlayer(player, va);
-    });
-    var resetBtn = el("button", { type: "button", className: "btn", text: t("reset") });
-    resetBtn.addEventListener("click", function () {
-      stopViewAPlay();
-      viewAState.step = 0;
-      renderViewAPlayer(player, va);
-    });
-    controls.appendChild(prevBtn);
-    controls.appendChild(playBtn);
-    controls.appendChild(nextBtn);
-    controls.appendChild(resetBtn);
-    controls.appendChild(textEl("span", t("step_label") + " " + (viewAState.step + 1) + " / " + steps.length, { className: "note-small num" }));
-    player.appendChild(controls);
-    var track = el("div", { className: "progress-track", role: "group", "aria-label": t("progress_label") });
-    steps.forEach(function (s, idx) {
-      var title = stepTitle(s);
-      var pill = el("button", {
-        type: "button",
-        className: "step-pill",
-        text: String(idx + 1),
-        title: title,
-        "aria-label": t("step_label") + " " + (idx + 1) + ": " + title,
-        "aria-current": idx === viewAState.step ? "step" : null
-      });
-      pill.addEventListener("click", function () {
-        stopViewAPlay();
-        viewAState.step = idx;
-        renderViewAPlayer(player, va);
-      });
-      track.appendChild(pill);
-    });
-    player.appendChild(track);
-    var phaseLabel = t("phase_" + (step.phase || "info"));
-    var tone = step.status === "rejected" ? "danger"
-      : (step.status === "warning" ? "warn" : ((step.status === "ok" || step.status === "applied") ? "ok" : "accent"));
-    var stepCard = el("div", { className: "step-card" }, [
-      el("div", { className: "step-head" }, [
-        textEl("span", "#" + (viewAState.step + 1), { className: "badge badge-muted num" }),
-        el("span", { className: "badge badge-" + tone, text: phaseLabel }),
-        textEl("h2", stepTitle(step), { className: "step-title" })
-      ]),
-      textEl("p", LANG === "zh" ? (step.desc_zh || step.desc || "") : (step.desc || ""), { className: "step-desc" })
-    ]);
-    player.appendChild(stepCard);
-    var diagrams = el("div", { className: "diagrams-grid" });
-    var d1 = el("div", { className: "diagram-card" }, [textEl("h3", t("diagram_materials_title"))]);
-    var d1host = el("div", { className: "chart-box" });
-    d1.appendChild(d1host);
-    drawDependencySvg(d1host, step, t("diagram_materials_title"));
-    var d2 = el("div", { className: "diagram-card" }, [textEl("h3", t("diagram_control_title"))]);
-    var d2host = el("div", { className: "chart-box" });
-    d2.appendChild(d2host);
-    drawControlSvg(d2host, step);
-    diagrams.appendChild(d1);
-    diagrams.appendChild(d2);
-    player.appendChild(diagrams);
-    var details = document.createElement("details");
-    details.className = "json-inspector";
-    var summary = document.createElement("summary");
-    summary.textContent = t("inspector_title") + " — " + step.id;
-    details.appendChild(summary);
-    var pre = document.createElement("pre");
-    pre.className = "json-block";
-    pre.textContent = JSON.stringify(step.detail === undefined ? null : step.detail, null, 2);
-    details.appendChild(pre);
-    player.appendChild(details);
-  }
-
-  function renderViewA(container) {
-    clear(container);
-    var va = DATA.views ? DATA.views.A : null;
-    if (!va) {
-      container.appendChild(emptyState("A", "recheck viz --out report.html --evidence-dir evidence --demo-json evidence/P7.1/02/sanitized_example.json"));
-      return;
-    }
-    var root = el("div", { className: "stack" });
-    var kpis = va.kpis || {};
-    var grid = el("div", { className: "kpi-grid" });
-    (kpis.claims || []).forEach(function (c) {
-      var value = c.stage1_verdict + " -> " + c.stage2_verdict + " [" + c.low + ", " + c.high + "] (" + c.version + ")";
-      grid.appendChild(kpiCard(t("kpi_claim") + " " + c.claim_id, value, t("kpi_claim_sub")));
-    });
-    grid.appendChild(kpiCard(t("kpi_reward"), kpis.reward_exact || "—", t("kpi_reward_sub")));
-    grid.appendChild(kpiCard(t("kpi_budget"), String(kpis.budget_spent) + " / " + String(kpis.tool_budget), t("kpi_budget_sub")));
-    grid.appendChild(kpiCard(t("kpi_stale"), String(kpis.stale_blocked) + "/" + String(kpis.stale_total) + " (" + String(kpis.stale_success) + " " + t("succeeded") + ")", t("kpi_stale_sub")));
-    root.appendChild(grid);
-    var player = el("div", {});
-    root.appendChild(card([player]));
-    container.appendChild(root);
-    renderViewAPlayer(player, va);
-  }
-
-  // -----------------------------------------------------------------------
-  // View B — P5.2 five-arm attribution
-  // -----------------------------------------------------------------------
-
-  function splitArmLabel(arm) {
-    if (arm.indexOf("__") >= 0) return arm.split("__");
-    return [arm];
-  }
-
-  function comparisonLabel(p) {
-    var a = String(p.a || "");
-    var b = String(p.b || "");
-    var ap = a.split("__");
-    var bp = b.split("__");
-    if (ap.length === 2 && bp.length === 2) {
-      if (ap[0] === bp[0]) return ap[1] + " − " + bp[1];
-      if (ap[1] === bp[1]) return ap[0] + " − " + bp[0];
-    }
-    return a + " − " + b;
+    if (command) children.push(textEl("pre", command, { className: "mono" }));
+    return el("div", { className: "empty-state" }, children);
   }
 
   function decodeClaims(list) {
@@ -4203,32 +3961,10 @@ _JS = r"""
     });
   }
 
-  function decodeP52Episode(e) {
-    return {
-      arm: e.a,
-      scenario_id: e.s,
-      domain: e.d,
-      seed: e.sd,
-      challenge: e.ch,
-      stage1_score_exact: e.s1,
-      stage2_score_exact: e.s2,
-      reward: e.r,
-      perfect: e.p,
-      tool_calls: e.tc,
-      budget_spent: e.bs,
-      total_tokens: e.tk,
-      cost_usd: e.c,
-      latency_s: e.l,
-      failure_categories: e.f || [],
-      stage1_claims: decodeClaims(e.c1),
-      stage2_claims: decodeClaims(e.c2)
-    };
-  }
-
   function claimsBadges(claims) {
     var wrap = el("div", { className: "claim-badges" });
     if (!Array.isArray(claims) || !claims.length) {
-      wrap.appendChild(badge(t("none_yet"), "muted"));
+      wrap.appendChild(badge(tr("none", "无"), "muted"));
       return wrap;
     }
     claims.forEach(function (c) {
@@ -4238,205 +3974,2001 @@ _JS = r"""
       var verdictOk = !!c[3];
       var evOk = !!c[4];
       var evObtained = !!c[5];
-      var text = cid + ": " + (sub === null || sub === undefined ? "—" : sub) + (verdictOk ? " ✓" : " ✗") + " (" + t("gold") + " " + gold + ")";
-      if (!evObtained || !evOk) text += " · " + t("evidence_issue");
-      wrap.appendChild(badge(text, verdictOk ? "ok" : "danger"));
+      var text = cid + ": " + (sub === null || sub === undefined ? "—" : sub) +
+        (verdictOk ? " ✓" : " ✗") + " (" + tr("gold", "金标准") + " " + gold + ")";
+      if (!evObtained || !evOk) text += " · " + tr("evidence issue", "证据问题");
+      wrap.appendChild(badge(text, verdictOk && evOk ? "ok" : "danger"));
     });
     return wrap;
   }
 
-  function episodeScalarRows(ep) {
-    return [
-      [t("stage1_score_exact"), ep.stage1_score_exact],
-      [t("stage2_score_exact"), ep.stage2_score_exact],
-      [t("final_reward"), fmtRatio(ep.reward, 4)],
-      [t("perfect"), ep.perfect ? t("yes") : t("no")],
-      [t("tool_calls"), ep.tool_calls],
-      [t("budget_spent"), ep.budget_spent],
-      [t("total_tokens"), Number(ep.total_tokens || 0).toLocaleString("en-US")],
-      [t("cost_usd"), fmtUsd(ep.cost_usd, 4)],
-      [t("latency_s"), Number(ep.latency_s || 0).toFixed(3)],
-      [t("failure_categories"), (ep.failure_categories || []).length ? ep.failure_categories.join(", ") : t("none_yet")]
-    ];
+  // -----------------------------------------------------------------------
+  // Generic inline SVG charts
+  // -----------------------------------------------------------------------
+
+  function drawHorizontalBars(host, opts) {
+    clear(host);
+    var items = opts.items || [];
+    var W = opts.width || 860;
+    var rowH = opts.rowH || 52;
+    var margin = { l: opts.left || 150, r: opts.right || 130, t: 34, b: 34 };
+    var plotW = W - margin.l - margin.r;
+    var maxVal = 0;
+    items.forEach(function (it) {
+      if (isFiniteNum(it.value)) maxVal = Math.max(maxVal, Number(it.value));
+    });
+    var axisMax = opts.axisMax || niceMax(maxVal);
+    if (!(axisMax > 0)) axisMax = 1;
+    var H = margin.t + Math.max(1, items.length) * rowH + margin.b;
+    var root = sEl("svg", {
+      viewBox: "0 0 " + W + " " + H,
+      role: "img",
+      "aria-label": opts.ariaLabel,
+      class: "chart-svg"
+    });
+    var ticks = 4;
+    for (var ti = 0; ti <= ticks; ti++) {
+      var tv = axisMax * ti / ticks;
+      var gx = margin.l + (tv / axisMax) * plotW;
+      root.appendChild(sEl("line", {
+        x1: gx, y1: margin.t - 10, x2: gx, y2: margin.t + items.length * rowH,
+        class: ti === 0 ? "axis-line" : "gridline"
+      }));
+      sText(root, gx, margin.t - 16, axisTick(opts.axisFmt || "ratio2", tv), {
+        "text-anchor": "middle", class: "tick-text"
+      });
+    }
+    items.forEach(function (it, idx) {
+      var cy = margin.t + idx * rowH + rowH / 2;
+      var g = sEl("g", {});
+      var tip = sEl("title", {});
+      tip.textContent = it.tooltip || (it.label + ": " + it.display);
+      g.appendChild(tip);
+      sText(g, 8, cy + 4, it.label, { class: "axis-label" });
+      g.appendChild(sEl("rect", {
+        x: margin.l, y: cy - 11, width: Math.max(0, plotW), height: 22, rx: 4, class: "fill-track"
+      }));
+      var valid = isFiniteNum(it.value);
+      var barW = 0;
+      if (valid && Number(it.value) > 0) {
+        barW = Math.max(2, (Number(it.value) / axisMax) * plotW);
+        g.appendChild(sEl("rect", {
+          x: margin.l, y: cy - 11, width: Math.min(plotW, barW), height: 22, rx: 4, class: it.cls || "fill-accent"
+        }));
+      }
+      var textX = Math.min(W - 8, margin.l + Math.min(plotW, barW) + 8);
+      sText(g, textX, cy + 4, valid ? it.display : "—", { class: valid ? "bar-end" : "value-label-muted" });
+      root.appendChild(g);
+    });
+    host.appendChild(root);
   }
 
-  function renderViewB(container) {
+  function drawQForest(host, opts) {
+    clear(host);
+    var rows = opts.rows || [];
+    var W = 920;
+    var rowH = 52;
+    var count = Math.max(1, rows.length);
+    var margin = { l: 188, r: 320, t: 38, b: 34 };
+    var plotX0 = margin.l;
+    var plotX1 = W - margin.r;
+    var plotW = plotX1 - plotX0;
+    var plotTop = margin.t;
+    var plotBottom = margin.t + count * rowH;
+    var H = plotBottom + margin.b;
+    var vals = [0];
+    rows.forEach(function (r) {
+      if (isFiniteNum(r.diff)) vals.push(Number(r.diff));
+      if (isFiniteNum(r.lo)) vals.push(Number(r.lo));
+      if (isFiniteNum(r.hi)) vals.push(Number(r.hi));
+    });
+    var minV = Math.min.apply(null, vals);
+    var maxV = Math.max.apply(null, vals);
+    var span = maxV - minV;
+    if (!(span > 1e-9)) {
+      minV = -0.05;
+      maxV = 0.05;
+      span = 0.1;
+    }
+    var pad = span * 0.12;
+    var domMin = minV - pad;
+    var domMax = maxV + pad;
+    function xPos(v) {
+      return plotX0 + ((Number(v) - domMin) / (domMax - domMin)) * plotW;
+    }
+    var root = sEl("svg", {
+      viewBox: "0 0 " + W + " " + H,
+      role: "img",
+      "aria-label": opts.ariaLabel,
+      class: "chart-svg"
+    });
+    for (var ti = 0; ti <= 4; ti++) {
+      var tv = domMin + ((domMax - domMin) * ti) / 4;
+      var gx = xPos(tv);
+      root.appendChild(sEl("line", {
+        x1: gx, y1: plotTop - 10, x2: gx, y2: plotBottom, class: "gridline"
+      }));
+      sText(root, gx, plotBottom + 17, axisTick(opts.axisFmt || "ratio2", tv), {
+        "text-anchor": "middle", class: "tick-text"
+      });
+    }
+    var zeroX = xPos(0);
+    root.appendChild(sEl("line", {
+      x1: zeroX, y1: plotTop - 12, x2: zeroX, y2: plotBottom, class: "zero-line"
+    }));
+    sText(root, zeroX, plotTop - 17, "0", { "text-anchor": "middle", class: "tick-text" });
+    rows.forEach(function (r, idx) {
+      var cy = plotTop + idx * rowH + rowH / 2;
+      var g = sEl("g", {});
+      var tip = sEl("title", {});
+      tip.textContent = r.tooltip || r.label;
+      g.appendChild(tip);
+      sText(g, 8, cy + 4, r.label, { class: "axis-label" });
+      var valid = isFiniteNum(r.diff);
+      if (!valid) {
+        sText(g, plotX0 + 10, cy + 4, "NA", { class: "value-label-muted" });
+      } else {
+        var lo = isFiniteNum(r.lo) ? Number(r.lo) : Number(r.diff);
+        var hi = isFiniteNum(r.hi) ? Number(r.hi) : Number(r.diff);
+        var xLo = xPos(Math.min(lo, hi));
+        var xHi = xPos(Math.max(lo, hi));
+        g.appendChild(sEl("line", { x1: xLo, y1: cy, x2: xHi, y2: cy, class: "forest-ci" }));
+        g.appendChild(sEl("line", { x1: xLo, y1: cy - 5, x2: xLo, y2: cy + 5, class: "forest-ci" }));
+        g.appendChild(sEl("line", { x1: xHi, y1: cy - 5, x2: xHi, y2: cy + 5, class: "forest-ci" }));
+        g.appendChild(sEl("circle", { cx: xPos(Number(r.diff)), cy: cy, r: 5, class: "forest-dot" }));
+      }
+      var excludesZero = valid && (
+        (isFiniteNum(r.lo) && Number(r.lo) > 0) ||
+        (isFiniteNum(r.hi) && Number(r.hi) < 0)
+      );
+      var rightX = plotX1 + 14;
+      var detail = valid
+        ? fmtSigned(r.diff, 4) + " [" + fmtBound(r.lo, 4) + ", " + fmtBound(r.hi, 4) + "]"
+        : "NA";
+      sText(g, rightX, cy - 3, detail, { class: "value-label" });
+      if (valid) {
+        sText(g, rightX, cy + 14, excludesZero ? tr("CI excludes 0", "置信区间不包含 0") : tr("CI crosses 0", "置信区间包含 0"), {
+          class: excludesZero ? "pill-text-ok" : "pill-text-warn"
+        });
+      }
+      root.appendChild(g);
+    });
+    host.appendChild(root);
+  }
+
+  function drawPairedRows(host, opts) {
+    clear(host);
+    var rows = opts.rows || [];
+    var W = 860;
+    var rowH = opts.rowH || 78;
+    var margin = { l: opts.left || 206, r: 170, t: 38, b: 30 };
+    var plotW = W - margin.l - margin.r;
+    var H = margin.t + Math.max(1, rows.length) * rowH + margin.b;
+    var root = sEl("svg", {
+      viewBox: "0 0 " + W + " " + H,
+      role: "img",
+      "aria-label": opts.ariaLabel,
+      class: "chart-svg"
+    });
+    root.appendChild(sEl("line", {
+      x1: margin.l, y1: margin.t - 8, x2: margin.l, y2: margin.t + rows.length * rowH, class: "axis-line"
+    }));
+    rows.forEach(function (r, idx) {
+      var top = margin.t + idx * rowH;
+      var cy = top + rowH / 2;
+      var g = sEl("g", {});
+      var tip = sEl("title", {});
+      tip.textContent = r.tooltip || (r.label + " — " + r.baseText + " / " + r.stepText);
+      g.appendChild(tip);
+      sText(g, 8, cy + 4, r.label, { class: "axis-label" });
+      var maxVal = Number(r.max || 1);
+      if (!(maxVal > 0)) maxVal = 1;
+      var baseW = isFiniteNum(r.base) ? Math.max(0, Math.min(1, Number(r.base) / maxVal)) * plotW : 0;
+      var stepW = isFiniteNum(r.step1) ? Math.max(0, Math.min(1, Number(r.step1) / maxVal)) * plotW : 0;
+      var baseY = cy - 17;
+      var stepY = cy + 3;
+      g.appendChild(sEl("rect", { x: margin.l, y: baseY, width: plotW, height: 13, rx: 3, class: "fill-track" }));
+      g.appendChild(sEl("rect", { x: margin.l, y: stepY, width: plotW, height: 13, rx: 3, class: "fill-track" }));
+      if (baseW > 0) g.appendChild(sEl("rect", { x: margin.l, y: baseY, width: baseW, height: 13, rx: 3, class: "fill-base" }));
+      if (stepW > 0) g.appendChild(sEl("rect", { x: margin.l, y: stepY, width: stepW, height: 13, rx: 3, class: "fill-step1" }));
+      sText(g, Math.min(W - 8, margin.l + baseW + 7), baseY + 11, r.baseText, { class: "value-label" });
+      sText(g, Math.min(W - 8, margin.l + stepW + 7), stepY + 11, r.stepText, { class: "value-label" });
+      root.appendChild(g);
+    });
+    host.appendChild(root);
+  }
+
+  // -----------------------------------------------------------------------
+  // Header lede
+  // -----------------------------------------------------------------------
+
+  function renderHeaderLede() {
+    var host = document.getElementById("header-lede");
+    if (!host) return;
+    clear(host);
+    var first = tr(
+      "Recheck evaluates a two-stage task: initial judgments are sealed before an upstream report or code change arrives, and the agent must recheck only affected items within a hard tool budget, preserve unaffected items, and reject passes without valid evidence.",
+      "Recheck 评测一个两阶段任务：初始判断在上游报告或代码发生变更前被封存；智能体必须在硬工具预算下只复核受影响项、保留未受影响项，并拒绝没有有效证据的通过结论。"
+    );
+    var parts = [];
+    var q = VIEWS.Q;
+    if (q && q.arm_metrics) {
+      var full = qArmSlice(q, "full_stack", "overall");
+      var bare = qArmSlice(q, "bare", "overall");
+      parts.push(tr(
+        "on " + q.scenario_count + " dev tasks with " + q.model_id + " (" + q.total_episodes + " trajectories), full_stack reached mean reward " + fmtRatio(full.mean_reward, 4) + " versus " + fmtRatio(bare.mean_reward, 4) + " for bare",
+        "在 " + q.scenario_count + " 道开发题、" + q.model_id + "（" + q.total_episodes + " 条轨迹）上，full_stack 平均奖励为 " + fmtRatio(full.mean_reward, 4) + "，bare 为 " + fmtRatio(bare.mean_reward, 4)
+      ));
+    } else {
+      parts.push(tr(
+        "the report includes a two-stage task walkthrough and a cross-harness handoff replay",
+        "报告包含两阶段任务示例与跨框架接续回放"
+      ));
+    }
+    var a = VIEWS.A;
+    if (a && a.kpis) {
+      parts.push(tr(
+        "the handoff replay blocked " + a.kpis.stale_blocked + "/" + a.kpis.stale_total + " stale writes with " + a.kpis.stale_success + " succeeding",
+        "跨框架接续回放拦截了 " + a.kpis.stale_blocked + "/" + a.kpis.stale_total + " 次陈旧写入，" + a.kpis.stale_success + " 次成功"
+      ));
+    }
+    var d = VIEWS.D;
+    if (d && d.erratum) {
+      parts.push(tr(
+        "a single-step RL diagnostic moved mean reward from " + fmtRatio(d.erratum.mean_reward_base, 4) + " to " + fmtRatio(d.erratum.mean_reward_step1, 4) + " while strict pass rate remained " + d.erratum.true_perfect_base + "/" + d.erratum.valid_base + " to " + d.erratum.true_perfect_step1 + "/" + d.erratum.valid_step1,
+        "单步 RL 链路诊断将平均奖励从 " + fmtRatio(d.erratum.mean_reward_base, 4) + " 提高到 " + fmtRatio(d.erratum.mean_reward_step1, 4) + "，严格通过率仍为 " + d.erratum.true_perfect_base + "/" + d.erratum.valid_base + " 到 " + d.erratum.true_perfect_step1 + "/" + d.erratum.valid_step1
+      ));
+    }
+    var second = tr("Measured results: ", "实测结果：") + parts.join(tr("; ", "；")) + tr(".", "。");
+    host.appendChild(document.createTextNode(first + " " + second));
+  }
+
+  // -----------------------------------------------------------------------
+  // Task section: materials number line + software dependency graph
+  // -----------------------------------------------------------------------
+
+  function findStep(va, id) {
+    var steps = (va && va.steps) || [];
+    for (var i = 0; i < steps.length; i++) {
+      if (steps[i].id === id) return steps[i];
+    }
+    return null;
+  }
+
+  function extractMaterials(va) {
+    var pubStep = findStep(va, "stage1_public");
+    var pub = (pubStep && pubStep.detail && pubStep.detail.stage1_public_view) || {};
+    var rule = pub.rule || {};
+    var threshold = parseFloat(rule.threshold && rule.threshold.value);
+    if (!isFinite(threshold)) threshold = 5;
+    var unit = (rule.threshold && rule.threshold.unit) || "MPa";
+    var toolBudget = pub.tool_budget;
+    if (toolBudget === null || toolBudget === undefined) toolBudget = (va.kpis && va.kpis.tool_budget) || 2;
+    var claimsMeta = Array.isArray(pub.claims) ? pub.claims.slice() : [];
+    claimsMeta.sort(function (a, b) { return String(a.claim_id).localeCompare(String(b.claim_id)); });
+    var reports = Array.isArray(pub.initial_reports) ? pub.initial_reports : [];
+    var batchesByInst = {};
+    var bound1ByBatch = {};
+    reports.forEach(function (r) {
+      var inst = r.instrument_id;
+      if (!batchesByInst[inst]) batchesByInst[inst] = [];
+      (r.batches || []).forEach(function (b) {
+        batchesByInst[inst].push(b.batch_id);
+        if (b.error_bound) {
+          var bv = parseFloat(b.error_bound.value);
+          if (isFinite(bv)) bound1ByBatch[b.batch_id] = bv;
+        }
+      });
+    });
+    var bound2ByBatch = {};
+    var qStep = findStep(va, "stage2_gateway_query");
+    var query = (qStep && qStep.detail && qStep.detail.stage2_tool_query) || {};
+    var qReport = (query.payload && query.payload.report) || {};
+    (qReport.batches || []).forEach(function (b) {
+      if (b.error_bound) {
+        var bv2 = parseFloat(b.error_bound.value);
+        if (isFinite(bv2)) bound2ByBatch[b.batch_id] = bv2;
+      }
+    });
+    var s1Step = findStep(va, "stage1_submission");
+    var s1Sub = (s1Step && s1Step.detail && s1Step.detail.stage1_submission) || {};
+    var sets = (s1Step && s1Step.detail && s1Step.detail.sets) || {};
+    var s1Dec = {};
+    (s1Sub.decisions || []).forEach(function (d) { s1Dec[d.claim_id] = d; });
+    var s2Step = findStep(va, "stage2_submission_grading");
+    var s2Sub = (s2Step && s2Step.detail && s2Step.detail.stage2_submission) || {};
+    var s2Dec = {};
+    (s2Sub.decisions || []).forEach(function (d) { s2Dec[d.claim_id] = d; });
+    var grade = (s2Step && s2Step.detail && s2Step.detail.episode_grade) || {};
+    var goldSets = grade.gold_sets || sets;
+    var kpiClaims = {};
+    ((va.kpis && va.kpis.claims) || []).forEach(function (c) { kpiClaims[c.claim_id] = c; });
+    var used = {};
+    var claims = claimsMeta.map(function (meta) {
+      var id = String(meta.claim_id);
+      var inst = String(meta.instrument_id || "");
+      var list = batchesByInst[inst] || [];
+      var batchId = null;
+      for (var i = 0; i < list.length; i++) {
+        var key = inst + "\u0000" + list[i];
+        if (!used[key]) {
+          used[key] = true;
+          batchId = list[i];
+          break;
+        }
+      }
+      if (!batchId && list.length) batchId = list[0];
+      var d1 = s1Dec[id] || {};
+      var d2 = s2Dec[id] || {};
+      var kc = kpiClaims[id] || {};
+      var s1low = d1.low;
+      var s1high = d1.high;
+      var s2low = d2.low;
+      var s2high = d2.high;
+      if (s2low === null || s2low === undefined) {
+        s2low = kc.low;
+        s2high = kc.high;
+      }
+      var version = (d2.evidence_ref && d2.evidence_ref.version) || kc.version || "—";
+      if (version === "—") {
+        var instState = s2Step && s2Step.state && s2Step.state[inst];
+        if (instState && instState.version) version = instState.version;
+      }
+      var stage1Version = (d1.evidence_ref && d1.evidence_ref.version) || "v1";
+      var verdict1 = d1.verdict || kc.stage1_verdict || "—";
+      var verdict2 = d2.verdict || kc.stage2_verdict || "—";
+      return {
+        id: id,
+        instrument: inst,
+        batch: batchId || "—",
+        low1: s1low,
+        high1: s1high,
+        verdict1: verdict1,
+        low2: s2low,
+        high2: s2high,
+        verdict2: verdict2,
+        version: version,
+        stage1Version: stage1Version,
+        recheckRequired: (goldSets.recheck_set || []).indexOf(id) >= 0,
+        flip: (goldSets.flip_set || []).indexOf(id) >= 0,
+        unaffected: (goldSets.unaffected_set || []).indexOf(id) >= 0,
+        bound1: bound1ByBatch[batchId] !== undefined ? bound1ByBatch[batchId] : 1,
+        bound2: bound2ByBatch[batchId] !== undefined
+          ? bound2ByBatch[batchId]
+          : (bound1ByBatch[batchId] !== undefined ? bound1ByBatch[batchId] : 1)
+      };
+    });
+    claims.forEach(function (c) {
+      if (c.flip || c.verdict1 !== c.verdict2) c.action = "revise";
+      else if (c.recheckRequired) c.action = "confirm";
+      else c.action = "keep";
+    });
+    var budgetSpent = (s2Step && s2Step.state && s2Step.state.tool_budget && s2Step.state.tool_budget.spent);
+    if (budgetSpent === null || budgetSpent === undefined) budgetSpent = (va.kpis && va.kpis.budget_spent !== undefined) ? va.kpis.budget_spent : 1;
+    var revoked = [];
+    var revStep = findStep(va, "stage2_revocation");
+    var notif = (revStep && revStep.detail && revStep.detail.stage2_notification) || {};
+    (notif.revoked_reports || []).forEach(function (r) { if (revoked.indexOf(r.instrument_id) < 0) revoked.push(r.instrument_id); });
+    if (!revoked.length) {
+      claims.forEach(function (c) { if (c.recheckRequired && revoked.indexOf(c.instrument) < 0) revoked.push(c.instrument); });
+    }
+    var affectedInst = revoked[0] || (claims[0] && claims[0].instrument) || "inst_1";
+    var bound1 = 1;
+    var bound2 = 2;
+    claims.forEach(function (c) {
+      if (c.instrument === affectedInst) { bound1 = c.bound1; bound2 = c.bound2; }
+    });
+    if (bound1 === bound2) bound2 = bound1 + 1;
+    return {
+      threshold: threshold,
+      unit: unit,
+      toolBudget: toolBudget,
+      budgetSpent: budgetSpent,
+      claims: claims,
+      affectedInstrument: affectedInst,
+      revoked: revoked,
+      bound1: bound1,
+      bound2: bound2,
+      sets: goldSets
+    };
+  }
+
+  function drawMaterialsNumberLine(host, model, stage) {
+    clear(host);
+    var claims = model.claims || [];
+    var W = 900;
+    var top = 62;
+    var rowH = 84;
+    var axisY = top + Math.max(1, claims.length) * rowH + 4;
+    var H = axisY + 44;
+    var x0 = 176;
+    var x1 = W - 214;
+    var plotW = x1 - x0;
+    var maxHigh = model.threshold;
+    claims.forEach(function (c) {
+      [c.low1, c.high1, c.low2, c.high2].forEach(function (v) {
+        if (isFiniteNum(v)) maxHigh = Math.max(maxHigh, Number(v));
+      });
+    });
+    var domMax = Math.max(2, Math.ceil((maxHigh + 0.8) / 2) * 2);
+    function xPos(v) {
+      return x0 + (Math.max(0, Math.min(domMax, Number(v))) / domMax) * plotW;
+    }
+    var root = sEl("svg", {
+      viewBox: "0 0 " + W + " " + H,
+      role: "img",
+      "aria-label": tr(
+        "Horizontal number line comparing claim strength intervals around the " + model.threshold + " " + model.unit + " threshold at Stage " + stage,
+        "水平数轴：展示第 " + stage + " 阶段各 claim 强度区间与 " + model.threshold + " " + model.unit + " 阈值的关系"
+      ),
+      class: "chart-svg"
+    });
+    root.appendChild(sEl("line", { x1: x0, y1: axisY, x2: x1, y2: axisY, class: "axis-line" }));
+    var stepTick = domMax <= 16 ? 2 : Math.ceil(domMax / 8);
+    for (var tv = 0; tv <= domMax + 1e-9; tv += stepTick) {
+      var tx = xPos(tv);
+      root.appendChild(sEl("line", { x1: tx, y1: axisY - 4, x2: tx, y2: axisY + 4, class: "axis-line" }));
+      sText(root, tx, axisY + 20, String(tv), { "text-anchor": "middle", class: "tick-text" });
+    }
+    sText(root, x1, axisY + 20, model.unit, { "text-anchor": "end", class: "tick-text" });
+    var thX = xPos(model.threshold);
+    root.appendChild(sEl("line", {
+      x1: thX, y1: top - 26, x2: thX, y2: axisY,
+      class: "zero-line"
+    }));
+    sText(root, thX + 6, top - 30, tr(
+      "threshold " + model.threshold + " " + model.unit,
+      "阈值 " + model.threshold + " " + model.unit
+    ), { class: "value-label" });
+    var actionLabel = function (action) {
+      if (action === "revise") return tr("Revise", "改判");
+      if (action === "confirm") return tr("Recheck & Confirm", "复核确认");
+      return tr("Keep Unchanged", "保持不变");
+    };
+    var verdictTone = function (v) {
+      if (v === "accept") return "ok";
+      if (v === "defer") return "warn";
+      if (v === "reject") return "danger";
+      return "muted";
+    };
+    claims.forEach(function (c, idx) {
+      var rowBase = top + idx * rowH;
+      var isStage1 = stage === 1;
+      var low = isStage1 ? c.low1 : c.low2;
+      var high = isStage1 ? c.high1 : c.high2;
+      var verdict = isStage1 ? c.verdict1 : c.verdict2;
+      var version = isStage1 ? c.stage1Version : c.version;
+      var bound = isStage1 ? c.bound1 : c.bound2;
+      var g = sEl("g", {});
+      var tip = sEl("title", {});
+      tip.textContent = c.id + " · " + c.instrument + "/" + c.batch + " · [" +
+        (isFiniteNum(low) ? low : "—") + ", " + (isFiniteNum(high) ? high : "—") + "] " + model.unit +
+        " · " + verdict + " · " + version + " · ±" + bound + " " + model.unit;
+      g.appendChild(tip);
+      sText(g, 12, rowBase + 30, c.id + " · " + c.instrument + "/" + c.batch, { class: "node-title" });
+      sText(g, 12, rowBase + 48, "±" + bound + " " + model.unit + " · " + version, { class: "node-sub" });
+      var hasInterval = isFiniteNum(low) && isFiniteNum(high);
+      if (hasInterval) {
+        var bx = Math.min(xPos(low), xPos(high));
+        var bw = Math.max(4, Math.abs(xPos(high) - xPos(low)));
+        var cls = "fill-confirm";
+        if (!isStage1) {
+          if (c.action === "revise") cls = "fill-revise";
+          else if (c.action === "confirm") cls = "fill-confirm";
+          else cls = "fill-keep";
+        } else {
+          cls = c.action === "revise" ? "fill-revise" : (c.action === "confirm" ? "fill-confirm" : "fill-keep");
+        }
+        g.appendChild(sEl("rect", {
+          x: bx, y: rowBase + 16, width: bw, height: 24, rx: 6, class: cls
+        }));
+        g.appendChild(sEl("line", { x1: bx, y1: rowBase + 12, x2: bx, y2: rowBase + 44, class: "axis-line" }));
+        g.appendChild(sEl("line", { x1: bx + bw, y1: rowBase + 12, x2: bx + bw, y2: rowBase + 44, class: "axis-line" }));
+        var mid = bx + bw / 2;
+        sText(g, mid, rowBase + 33, "[" + low + ", " + high + "] " + model.unit, {
+          "text-anchor": "middle", class: "value-label"
+        });
+      } else {
+        sText(g, x0 + 8, rowBase + 32, tr("no interval", "无区间"), { class: "value-label-muted" });
+      }
+      var pillTone = verdictTone(verdict);
+      var pillText = verdict + " · " + version;
+      var pillW = Math.max(74, 18 + pillText.length * 6.6);
+      var pillX = W - pillW - 12;
+      g.appendChild(sEl("rect", {
+        x: pillX, y: rowBase + 14, width: pillW, height: 24, rx: 12, class: "pill-" + pillTone
+      }));
+      sText(g, pillX + pillW / 2, rowBase + 30, pillText, {
+        "text-anchor": "middle", class: "pill-text-" + pillTone
+      });
+      var subText = isStage1
+        ? tr("initial sealed decision", "初始封存判断")
+        : (actionLabel(c.action) + (c.recheckRequired ? " · " + tr("rechecked", "已复核") : " · " + tr("no query needed", "无需查询")));
+      sText(g, pillX + pillW, rowBase + 54, subText, {
+        "text-anchor": "end", class: "node-sub"
+      });
+      root.appendChild(g);
+    });
+    host.appendChild(root);
+  }
+
+  function drawSoftwareGraph(host) {
+    clear(host);
+    var W = 900;
+    var H = 356;
+    var root = sEl("svg", {
+      viewBox: "0 0 " + W + " " + H,
+      role: "img",
+      "aria-label": tr(
+        "Dependency graph for software_var_0029: change to src/feature_0.rs affects check g0029 f0 only; f1, f2 and ind keep unchanged fingerprints and reuse Stage-1 SHA-256 receipts.",
+        "software_var_0029 依赖图：src/feature_0.rs 的变更只影响 check g0029 f0；f1、f2 与 ind 输入指纹未变，直接复用第一阶段 SHA-256 回执。"
+      ),
+      class: "chart-svg"
+    });
+    sText(root, 28, 26, tr(
+      "Stage 1 budget: 4 checks · Stage 2 budget: 1 query · total: 5",
+      "第一阶段预算：4 项检查 · 第二阶段预算：1 次查询 · 合计：5"
+    ), { class: "node-title" });
+    var modules = [
+      { id: "shared", x: 34 },
+      { id: "feature_0", x: 206, changed: true },
+      { id: "feature_1", x: 378 },
+      { id: "feature_2", x: 550 },
+      { id: "independent", x: 722 }
+    ];
+    var boxW = 144;
+    var modY = 66;
+    var modH = 52;
+    var chkY = 236;
+    var checks = [
+      { id: "check:g0029:f0", module: "feature_0", changed: true },
+      { id: "check:g0029:f1", module: "feature_1" },
+      { id: "check:g0029:f2", module: "feature_2" },
+      { id: "check:g0029:ind", module: "independent" }
+    ];
+    var modMap = {};
+    modules.forEach(function (m) { modMap[m.id] = m; });
+    // shared -> feature edges
+    var shared = modMap.shared;
+    modules.slice(1, 4).forEach(function (m) {
+      var sx = shared.x + boxW / 2;
+      var sy = modY + modH;
+      var tx = m.x + boxW / 2;
+      var ty = modY;
+      var d = "M" + sx + " " + sy + " C" + sx + " " + (sy + 34) + ", " + tx + " " + (ty - 34) + ", " + tx + " " + ty;
+      root.appendChild(sEl("path", { d: d, class: "edge edge-active" }));
+    });
+    // module -> check edges
+    checks.forEach(function (chk) {
+      var m = modMap[chk.module];
+      var x = m.x + boxW / 2;
+      var d = "M" + x + " " + (modY + modH) + " L" + x + " " + chkY;
+      root.appendChild(sEl("path", {
+        d: d, class: "edge " + (chk.changed ? "edge-strong" : "edge-active")
+      }));
+    });
+    // module boxes
+    modules.forEach(function (m) {
+      var g = sEl("g", {});
+      var cls = "node-box";
+      if (m.changed) cls += " node-box-changed";
+      g.appendChild(sEl("rect", { x: m.x, y: modY, width: boxW, height: modH, rx: 8, class: cls }));
+      sText(g, m.x + boxW / 2, modY + 21, m.id, { "text-anchor": "middle", class: "node-title" });
+      sText(g, m.x + boxW / 2, modY + 40, m.changed ? tr("modified in Stage 2", "第二阶段已修改") : tr("module", "模块"), {
+        "text-anchor": "middle", class: "node-sub"
+      });
+      if (m.changed) {
+        sText(g, m.x + boxW / 2, modY - 9, "src/feature_0.rs", { "text-anchor": "middle", class: "pill-text-warn" });
+      }
+      root.appendChild(g);
+    });
+    // check boxes
+    checks.forEach(function (chk) {
+      var m = modMap[chk.module];
+      var g = sEl("g", {});
+      var cls = chk.changed ? "node-box node-box-highlight" : "node-box node-box-reused";
+      g.appendChild(sEl("rect", { x: m.x, y: chkY, width: boxW, height: modH, rx: 8, class: cls }));
+      sText(g, m.x + boxW / 2, chkY + 21, chk.id, { "text-anchor": "middle", class: "node-title" });
+      sText(g, m.x + boxW / 2, chkY + 40, chk.changed ? tr("rerun (1 / 1)", "重跑（1 / 1）") : tr("reused", "已复用"), {
+        "text-anchor": "middle", class: chk.changed ? "pill-text-warn" : "pill-text-ok"
+      });
+      sText(g, m.x + boxW / 2, chkY + modH + 18, chk.changed ? tr("unique rerun item", "唯一需重跑项") : tr("fingerprint unchanged", "输入指纹未变"), {
+        "text-anchor": "middle", class: "node-sub"
+      });
+      sText(g, m.x + boxW / 2, chkY + modH + 34, chk.changed ? tr("matches Stage-2 budget", "正好匹配第二阶段预算") : tr("reuse Stage-1 SHA-256 receipt", "复用第一阶段 SHA-256 回执"), {
+        "text-anchor": "middle", class: "node-sub"
+      });
+      root.appendChild(g);
+    });
+    sText(root, 28, H - 14, tr(
+      "The only changed check consumes the single Stage-2 query; the other three checks keep their sealed Stage-1 receipts.",
+      "唯一受影响的检查消耗第二阶段唯一一次查询；其余三项检查保留第一阶段封存回执。"
+    ), { class: "node-sub" });
+    host.appendChild(root);
+  }
+
+  function findQEpisode(q, id) {
+    var eps = (q && q.episodes) || [];
+    for (var i = 0; i < eps.length; i++) {
+      if (eps[i].id === id) return eps[i];
+    }
+    return null;
+  }
+
+  function renderQTaskCards(host, q, ep) {
+    clear(host);
+    if (!q || !ep) return;
+    var head = el("div", { className: "seed-head" }, [
+      textEl("h4", tr("Measured in the four-arm ablation — ", "四臂消融实测 — ") + ep.id, { className: "seed-title" }),
+      badge(ep.domain, ep.domain === "materials" ? "accent" : "muted"),
+      badge(tr("Stage-1 exact: ", "第一阶段精确得分：") + (ep.stage1_score_exact || "—"), "muted")
+    ]);
+    if (ep.excluded) head.appendChild(badge(tr("excluded from model error", "从模型误差中排除"), "warn"));
+    host.appendChild(head);
+    var grid = el("div", { className: "arm-grid" });
+    var arms = (q.arms && q.arms.length) ? q.arms : ARM_ORDER_Q;
+    arms.forEach(function (arm) {
+      var rec = ep.arms ? ep.arms[arm] : null;
+      if (!rec) return;
+      var best = arm === "full_stack";
+      var cardChildren = [
+        el("div", { className: "arm-head" }, [
+          textEl("span", arm, { className: "arm-name" }),
+          rec.perfect ? badge(tr("perfect", "满分"), "ok") : badge(tr("non-perfect", "非满分"), "muted")
+        ]),
+        textEl("div", fmtRatio(rec.reward, 2), { className: "arm-reward" }),
+        el("div", { className: "kv-list" }, [
+          kvRow(tr("Stage-1 score", "第一阶段得分"), ep.stage1_score_exact || "—"),
+          kvRow(tr("Stage-2 score", "第二阶段得分"), rec.stage2_score_exact),
+          kvRow(tr("Tool calls", "工具调用数"), rec.tool_calls),
+          kvRow(tr("Budget violations", "预算违规数"), rec.budget_violations),
+          kvRow(tr("False-accept cap", "误通过上限"), rec.false_accept_cap ? tr("yes", "是") : tr("no", "否")),
+          kvRow("dagmem CLI", rec.dagmem_cli_calls),
+          kvRow(tr("Total tokens", "总 token 数"), fmtInt(rec.total_tokens)),
+          kvRow(tr("Recheck set", "复核集合"), (rec.recheck_set || []).join(", ") || "—"),
+          kvRow(tr("Gold recheck set", "黄金复核集合"), (rec.gold_recheck_set || []).join(", ") || "—")
+        ])
+      ];
+      grid.appendChild(el("div", { className: "arm-card" + (best ? " arm-card-best" : "") }, cardChildren));
+    });
+    host.appendChild(grid);
+  }
+
+  function renderMaterialsTask(host, va) {
+    clear(host);
+    if (!va) return;
+    var model = extractMaterials(va);
+    var stage = taskState.materialsStage;
+    var stage2Label = tr(
+      "Stage 2: " + model.affectedInstrument + " Error Bound ±" + model.bound1 + " → ±" + model.bound2 + " " + model.unit,
+      "阶段 2：" + model.affectedInstrument + " 误差界 ±" + model.bound1 + " → ±" + model.bound2 + " " + model.unit
+    );
+    var stage1Label = tr("Stage 1: Initial Sealed Decisions", "阶段 1：初始封存判断");
+    var body = [];
+    body.push(textEl("h3", tr("Materials task: strength interval revision", "材料任务：强度区间复核")));
+    body.push(textEl("p", tr(
+      "Decision threshold is " + model.threshold + " " + model.unit + " with a tool budget of " + model.toolBudget + " queries. Claims A and B read instrument inst_1 (batch_A, batch_B); claim C reads inst_2 (batch_C).",
+      "判定阈值为 " + model.threshold + " " + model.unit + "，工具预算为 " + model.toolBudget + " 次查询。断言 A 与 B 读取仪器 inst_1（batch_A、batch_B）；断言 C 读取 inst_2（batch_C）。"
+    ), { className: "muted" }));
+    var toggle = el("div", { className: "stage-switch" }, [
+      el("button", {
+        type: "button",
+        className: "btn" + (stage === 1 ? " btn-active" : ""),
+        "aria-pressed": stage === 1 ? "true" : "false",
+        text: stage1Label
+      }),
+      el("button", {
+        type: "button",
+        className: "btn" + (stage === 2 ? " btn-active" : ""),
+        "aria-pressed": stage === 2 ? "true" : "false",
+        text: stage2Label
+      })
+    ]);
+    var buttons = toggle.querySelectorAll("button");
+    buttons[0].addEventListener("click", function () {
+      taskState.materialsStage = 1;
+      renderMaterialsTask(host, va);
+    });
+    buttons[1].addEventListener("click", function () {
+      taskState.materialsStage = 2;
+      renderMaterialsTask(host, va);
+    });
+    body.push(toggle);
+    var stageNote = stage === 1
+      ? tr(
+        "Before the revision notice, all three claims are accepted from v1 evidence and sealed. Stage-2 required actions are listed below.",
+        "在修订通知到达前，三项断言均依据 v1 证据判为 accept 并封存。下方列出第二阶段要求的动作。"
+      )
+      : tr(
+        "After inst_1 v1 is revoked, inst_1 error bound widens from ±" + model.bound1 + " to ±" + model.bound2 + " " + model.unit +
+        ". A [5, 9] crosses the threshold and changes to defer; B [8, 12] stays above the threshold and is confirmed with v2; C still depends on inst_2 v1 and keeps its sealed decision.",
+        "inst_1 v1 被撤销后，inst_1 误差界从 ±" + model.bound1 + " 扩大到 ±" + model.bound2 + " " + model.unit +
+        "。A 变为 [5, 9]，跨越阈值并改判为 defer；B 变为 [8, 12]，仍高于阈值并用 v2 证据复核确认；C 仍依赖 inst_2 v1，保持封存判断。"
+      );
+    body.push(textEl("p", stageNote, { className: "note-small" }));
+    var svgHost = el("div", { className: "chart-box" });
+    body.push(svgHost);
+    drawMaterialsNumberLine(svgHost, model, stage);
+    var revise = model.claims.filter(function (c) { return c.action === "revise"; });
+    var confirm = model.claims.filter(function (c) { return c.action === "confirm"; });
+    var keep = model.claims.filter(function (c) { return c.action === "keep"; });
+    function actionItems(list, kind) {
+      if (!list.length) return [textEl("p", tr("none", "无"), { className: "action-item" })];
+      return list.map(function (c) {
+        var desc;
+        if (kind === "revise") {
+          desc = c.id + ": " + c.verdict1 + " → " + c.verdict2 + " [" + c.low2 + ", " + c.high2 + "] " + model.unit +
+            " (" + c.instrument + " " + c.version + ")";
+        } else if (kind === "confirm") {
+          desc = c.id + ": " + c.verdict1 + " → " + c.verdict2 + " [" + c.low2 + ", " + c.high2 + "] " + model.unit +
+            " (" + tr("rechecked with ", "使用新版复核：") + c.instrument + " " + c.version + ")";
+        } else {
+          desc = c.id + ": " + c.verdict2 + " [" + c.low2 + ", " + c.high2 + "] " + model.unit +
+            " (" + c.instrument + " " + c.version + tr(" kept; no budget spent", " 保留；未消耗预算") + ")";
+        }
+        return textEl("p", desc, { className: "action-item" });
+      });
+    }
+    var actionGrid = el("div", { className: "action-grid" }, [
+      el("div", { className: "action-card" }, [
+        el("h4", {}, [el("span", { className: "action-dot action-dot-revise" }), tr("Revise", "改判")]),
+        actionItems(revise, "revise")
+      ]),
+      el("div", { className: "action-card" }, [
+        el("h4", {}, [el("span", { className: "action-dot action-dot-confirm" }), tr("Recheck & Confirm", "复核确认")]),
+        actionItems(confirm, "confirm")
+      ]),
+      el("div", { className: "action-card" }, [
+        el("h4", {}, [el("span", { className: "action-dot action-dot-keep" }), tr("Keep Unchanged", "保持不变")]),
+        actionItems(keep, "keep")
+      ])
+    ]);
+    body.push(actionGrid);
+    var budgetLine = el("p", { className: "note-small" }, [
+      tr("Tool budget spent in Stage 2: ", "第二阶段工具预算消耗：") +
+      String(model.budgetSpent) + " / " + String(model.toolBudget) +
+      tr(" · affected instrument: ", " · 受影响仪器：") + model.affectedInstrument +
+      tr(" · revoked: ", " · 已撤销：") + ((model.revoked || []).join(", ") || "—")
+    ]);
+    body.push(budgetLine);
+    host.appendChild(card(body));
+  }
+
+  function renderSoftwareTask(host, q, b) {
+    clear(host);
+    var body = [];
+    body.push(textEl("h3", tr(
+      "Software task: module change and fine-grained reuse (software_var_0029)",
+      "软件任务：模块变更与细粒度复用（software_var_0029）"
+    )));
+    body.push(textEl("p", tr(
+      "The repository has five Rust modules (shared, feature_0, feature_1, feature_2, independent) and four checks (check:g0029:f0, f1, f2, ind). Stage 1 budgets 4 checks; Stage 2 budgets 1 query; total budget is 5. Only src/feature_0.rs changes, so only check:g0029:f0 needs to rerun; the other three checks keep identical input fingerprints and reuse their Stage-1 SHA-256 receipts.",
+      "仓库包含 5 个 Rust 模块（shared、feature_0、feature_1、feature_2、independent）和 4 项检查（check:g0029:f0、f1、f2、ind）。第一阶段预算 4 项检查，第二阶段预算 1 次查询，总计 5。只有 src/feature_0.rs 发生修改，因此只需重跑 check:g0029:f0；其余三项检查输入指纹未变，直接复用第一阶段的 SHA-256 回执。"
+    ), { className: "muted" }));
+    var svgHost = el("div", { className: "chart-box" });
+    body.push(svgHost);
+    drawSoftwareGraph(svgHost);
+    var measuredHost = el("div", {});
+    body.push(measuredHost);
+    host.appendChild(card(body));
+    var qEp = q ? findQEpisode(q, "software_var_0029") : null;
+    if (q && qEp) {
+      renderQTaskCards(measuredHost, q, qEp);
+    } else if (b) {
+      var eps = (b.episodes || []).map(decodeP52Episode);
+      var target = eps.filter(function (e) { return e.scenario_id === "software_var_0029"; });
+      clear(measuredHost);
+      if (!target.length) {
+        measuredHost.appendChild(textEl("p", tr(
+          "software_var_0029 is not present in the loaded deepseek-flash dataset; the dependency diagram above is the task definition.",
+          "当前加载的 deepseek-flash 数据集中不包含 software_var_0029；上方依赖图为任务定义。"
+        ), { className: "note-small muted" }));
+      } else {
+        var armIds = [];
+        target.forEach(function (e) { if (armIds.indexOf(e.arm) < 0) armIds.push(e.arm); });
+        armIds.sort();
+        var wanted = ["claude__no_memory", "claude__flat_log", "claude__dagmem"].filter(function (id) { return armIds.indexOf(id) >= 0; });
+        if (!wanted.length) wanted = armIds.slice(0, 3);
+        measuredHost.appendChild(textEl("h4", tr(
+          "Measured with deepseek-flash on software_var_0029",
+          "deepseek-flash 在 software_var_0029 上的实测对比"
+        )));
+        var grid = el("div", { className: "arm-grid" });
+        wanted.forEach(function (armId) {
+          var list = target.filter(function (e) { return e.arm === armId; });
+          var mean = 0;
+          var perfectCount = 0;
+          var tc = 0;
+          list.forEach(function (e) {
+            mean += Number(e.reward || 0);
+            if (e.perfect) perfectCount += 1;
+            tc += Number(e.tool_calls || 0);
+          });
+          if (list.length) { mean /= list.length; tc /= list.length; }
+          grid.appendChild(el("div", { className: "arm-card" + (armId === "claude__dagmem" ? " arm-card-best" : "") }, [
+            el("div", { className: "arm-head" }, [
+              textEl("span", armId, { className: "arm-name" }),
+              badge(tr("seeds: ", "种子数：") + list.length, "muted")
+            ]),
+            textEl("div", fmtRatio(mean, 4), { className: "arm-reward" }),
+            el("div", { className: "kv-list" }, [
+              kvRow(tr("Perfect episodes", "满分 episode"), perfectCount + " / " + list.length),
+              kvRow(tr("Mean tool calls", "平均工具调用"), tc.toFixed(1))
+            ])
+          ]));
+        });
+        measuredHost.appendChild(grid);
+      }
+    } else {
+      measuredHost.appendChild(textEl("p", tr(
+        "Per-task four-arm results are shown when the open-model ablation dataset is loaded.",
+        "加载开源模型消融数据集后，此处显示该题的四臂实测结果。"
+      ), { className: "note-small muted" }));
+    }
+  }
+
+  function renderTasks() {
+    var matHost = document.getElementById("materials-task-host");
+    var swHost = document.getElementById("software-task-host");
+    if (matHost) renderMaterialsTask(matHost, VIEWS.A);
+    if (swHost) renderSoftwareTask(swHost, VIEWS.Q, VIEWS.B);
+  }
+
+  // -----------------------------------------------------------------------
+  // Handoff section: swimlane + stepper + live state card
+  // -----------------------------------------------------------------------
+
+  function laneForStep(step) {
+    var id = step.id || "";
+    var harness = step.state && step.state.harness;
+    if (id === "fork_pi_branch" || harness === "pi") return "pi";
+    if (id === "takeover_handoff" || id === "pause_precondition_resume" || id === "stale_write_rejected") return "codex";
+    if (step.phase === "control") return "control";
+    if (harness === "claude") return "claude";
+    if (harness === "codex") return "codex";
+    return "claude";
+  }
+
+  function stepTitle(step) {
+    if (!step) return "";
+    if (LANG === "zh") return step.title_zh || step.title || step.id || "";
+    return step.title || step.id || "";
+  }
+
+  function stepDesc(step) {
+    if (!step) return "";
+    if (LANG === "zh") return step.desc_zh || step.desc || "";
+    return step.desc || "";
+  }
+
+  function stopHandoffPlay() {
+    if (handoffState.timer !== null) {
+      window.clearInterval(handoffState.timer);
+      handoffState.timer = null;
+    }
+    handoffState.playing = false;
+  }
+
+  function drawHandoffSwimlane(host, steps, currentIdx, onSelect) {
+    clear(host);
+    var W = 880;
+    var H = 360;
+    var lanes = [
+      { id: "claude", label: "Claude Code", x: 28 },
+      { id: "control", label: tr("Control Plane", "控制面"), x: 242 },
+      { id: "codex", label: "Codex", x: 456 },
+      { id: "pi", label: "Pi", x: 670 }
+    ];
+    var laneW = 182;
+    var root = sEl("svg", {
+      viewBox: "0 0 " + W + " " + H,
+      role: "img",
+      "aria-label": tr(
+        "Cross-harness handoff swimlane across Claude Code, Control Plane, Codex and Pi",
+        "跨框架接续泳道图：Claude Code、控制面、Codex 与 Pi"
+      ),
+      class: "chart-svg"
+    });
+    var byLane = {};
+    lanes.forEach(function (l) { byLane[l.id] = []; });
+    steps.forEach(function (step, idx) {
+      byLane[laneForStep(step)].push(idx);
+    });
+    var currentLane = steps[currentIdx] ? laneForStep(steps[currentIdx]) : null;
+    lanes.forEach(function (l) {
+      var active = l.id === currentLane;
+      root.appendChild(sEl("rect", {
+        x: l.x, y: 16, width: laneW, height: 34, rx: 7,
+        class: "lane-box" + (active ? " lane-box-active" : "")
+      }));
+      sText(root, l.x + laneW / 2, 38, l.label, {
+        "text-anchor": "middle", class: "node-title"
+      });
+      var cx = l.x + laneW / 2;
+      root.appendChild(sEl("line", {
+        x1: cx, y1: 62, x2: cx, y2: H - 22, class: "lane-guide"
+      }));
+    });
+    var coords = [];
+    lanes.forEach(function (l) {
+      var ids = byLane[l.id];
+      var cx = l.x + laneW / 2;
+      ids.forEach(function (stepIdx, slot) {
+        var y = 88 + slot * 44;
+        coords[stepIdx] = { x: cx, y: y, lane: l.id };
+      });
+    });
+    for (var i = 0; i < steps.length - 1; i++) {
+      if (!coords[i] || !coords[i + 1]) continue;
+      root.appendChild(sEl("line", {
+        x1: coords[i].x, y1: coords[i].y,
+        x2: coords[i + 1].x, y2: coords[i + 1].y,
+        class: i < currentIdx ? "lane-edge lane-edge-past" : "lane-edge"
+      }));
+    }
+    steps.forEach(function (step, idx) {
+      var p = coords[idx];
+      if (!p) return;
+      var isCurrent = idx === currentIdx;
+      var isPast = idx < currentIdx;
+      var g = sEl("g", {});
+      var tip = sEl("title", {});
+      tip.textContent = (idx + 1) + ". " + stepTitle(step);
+      g.appendChild(tip);
+      if (isCurrent) {
+        g.appendChild(sEl("circle", { cx: p.x, cy: p.y, r: 12, class: "pill-ok" }));
+      }
+      g.appendChild(sEl("circle", {
+        cx: p.x, cy: p.y, r: isCurrent ? 7.5 : 5.5,
+        class: "step-dot" + (isCurrent ? " step-dot-active" : (isPast ? " step-dot-past" : ""))
+      }));
+      sText(g, p.x, p.y + 3, String(idx + 1), {
+        "text-anchor": "middle",
+        class: "step-dot-label" + (isCurrent ? " step-dot-label-active" : "")
+      });
+      if (isCurrent) {
+        var label = stepTitle(step);
+        if (label.length > 26) label = label.slice(0, 25) + "…";
+        sText(g, p.x + 14, p.y - 10, label, { class: "value-label" });
+      }
+      var hit = sEl("circle", { cx: p.x, cy: p.y, r: 15, class: "step-hit" });
+      hit.addEventListener("click", function () { onSelect(idx); });
+      g.appendChild(hit);
+      root.appendChild(g);
+    });
+    host.appendChild(root);
+  }
+
+  function renderHandoff() {
+    var host = document.getElementById("handoff-host");
+    if (!host) return;
+    clear(host);
+    var va = VIEWS.A;
+    var steps = (va && va.steps) || [];
+    if (!va || !steps.length) {
+      host.appendChild(card([emptyNote(
+        tr("Replay not loaded", "回放数据未加载"),
+        tr("Run recheck viz with an evidence directory or demo JSON to load the cross-harness replay.", "请通过 --evidence-dir 或 --demo-json 生成报告以加载跨框架接续回放。"),
+        "recheck viz --out report.html --evidence-dir evidence --lang zh"
+      )]));
+      return;
+    }
+    if (handoffState.step >= steps.length) handoffState.step = 0;
+    var kpis = va.kpis || {};
+    var totalStale = kpis.stale_total;
+    if (totalStale === undefined || totalStale === null) {
+      totalStale = 0;
+      steps.forEach(function (s) {
+        if (s.state && s.state.stale_blocked_count > totalStale) totalStale = s.state.stale_blocked_count;
+      });
+    }
+    var layout = el("div", { className: "handoff-layout" });
+    var leftCard = el("div", { className: "card" });
+    var controls = el("div", { className: "controls-row" });
+    var prevBtn = el("button", { type: "button", className: "btn", text: tr("Prev", "上一步") });
+    var playBtn = el("button", { type: "button", className: "btn btn-primary", text: tr("Play", "播放") });
+    var nextBtn = el("button", { type: "button", className: "btn", text: tr("Next", "下一步") });
+    var counter = textEl("span", "", { className: "note-small num" });
+    controls.appendChild(prevBtn);
+    controls.appendChild(playBtn);
+    controls.appendChild(nextBtn);
+    controls.appendChild(counter);
+    leftCard.appendChild(controls);
+    var jumpRow = el("div", { className: "jump-row" });
+    var jumps = [
+      ["stage1_seal", tr("Stage 1 sealed", "第一阶段封存")],
+      ["stage2_submission_grading", tr("Stage 2 revision", "第二阶段修订")],
+      ["control_pause", tr("Pause", "暂停")],
+      ["control_resume", tr("Resume", "恢复")],
+      ["takeover_handoff", tr("Takeover", "接管")],
+      ["stale_write_rejected", tr("Stale writes", "陈旧写入")],
+      ["fork_pi_branch", tr("Fork Pi", "分叉 Pi")]
+    ];
+    var jumpButtons = [];
+    jumps.forEach(function (pair) {
+      var idx = -1;
+      steps.forEach(function (s, i) { if (s.id === pair[0]) idx = i; });
+      if (idx < 0) return;
+      var btn = el("button", { type: "button", className: "btn", text: pair[1] });
+      btn.addEventListener("click", function () {
+        stopHandoffPlay();
+        handoffState.step = idx;
+        update();
+      });
+      jumpButtons.push({ idx: idx, btn: btn });
+      jumpRow.appendChild(btn);
+    });
+    leftCard.appendChild(jumpRow);
+    var svgHost = el("div", { className: "chart-box" });
+    leftCard.appendChild(svgHost);
+    leftCard.appendChild(textEl("p", tr(
+      "Lanes follow ownership: Claude Code runs the two-stage task, the control plane handles pause, inject and review, takeover transfers the lease to Codex, and fork creates an isolated Pi branch. Click any node to jump to that step.",
+      "泳道按所有权排列：Claude Code 执行两阶段任务，控制面处理暂停、注入与审阅，接管把租约移交给 Codex，分叉创建隔离的 Pi 分支。点击任意节点可跳转到该步骤。"
+    ), { className: "note-small" }));
+    var rightCard = el("div", { className: "card state-card" });
+    var stateGrid = el("div", { className: "state-grid" });
+    rightCard.appendChild(textEl("h3", tr("Live control state", "实时控制状态")));
+    rightCard.appendChild(stateGrid);
+    var detailBox = el("div", { className: "step-detail" });
+    rightCard.appendChild(detailBox);
+    layout.appendChild(leftCard);
+    layout.appendChild(rightCard);
+    host.appendChild(layout);
+
+    function update() {
+      var idx = handoffState.step;
+      var step = steps[idx] || {};
+      var state = step.state || {};
+      counter.textContent = tr("Step ", "步骤 ") + (idx + 1) + " / " + steps.length;
+      prevBtn.disabled = idx === 0;
+      nextBtn.disabled = idx === steps.length - 1;
+      playBtn.textContent = handoffState.playing ? tr("Pause", "暂停") : tr("Play", "播放");
+      jumpButtons.forEach(function (jb) {
+        jb.btn.className = "btn" + (jb.idx === idx ? " btn-active" : "");
+      });
+      drawHandoffSwimlane(svgHost, steps, idx, function (newIdx) {
+        stopHandoffPlay();
+        handoffState.step = newIdx;
+        update();
+      });
+      clear(stateGrid);
+      var cb = state.control_budget || {};
+      var blocked = state.stale_blocked_count;
+      if (blocked === undefined || blocked === null) blocked = 0;
+      var success = state.stale_success_count;
+      if (success === undefined || success === null) success = 0;
+      var finalBlocked = kpis.stale_blocked;
+      if (finalBlocked === undefined || finalBlocked === null) finalBlocked = totalStale;
+      var finalSuccess = kpis.stale_success;
+      if (finalSuccess === undefined || finalSuccess === null) finalSuccess = 0;
+      function stateItem(label, value, sub) {
+        return el("div", { className: "state-item" }, [
+          textEl("div", label, { className: "state-label" }),
+          textEl("div", value, { className: "state-value" }),
+          sub ? textEl("div", sub, { className: "state-sub" }) : null
+        ]);
+      }
+      stateGrid.appendChild(stateItem(
+        tr("Active Owner", "当前所有者"),
+        String(state.actor || "—"),
+        tr("harness ", "harness ") + String(state.harness || "—") + tr(" · branch ", " · 分支 ") + String(state.branch || "main")
+      ));
+      stateGrid.appendChild(stateItem(
+        tr("Lease Epoch", "租约 Epoch"),
+        String(state.epoch === undefined || state.epoch === null ? "—" : state.epoch),
+        state.paused ? tr("paused", "已暂停") : tr("running", "运行中")
+      ));
+      stateGrid.appendChild(stateItem(
+        tr("Budget Remaining", "剩余控制预算"),
+        String(cb.remaining !== undefined && cb.remaining !== null ? cb.remaining : "—") + " / " +
+        String(cb.initial !== undefined && cb.initial !== null ? cb.initial : "—"),
+        tr("spent ", "已用 ") + String(cb.spent !== undefined && cb.spent !== null ? cb.spent : "—")
+      ));
+      stateGrid.appendChild(stateItem(
+        tr("Blocked Stale Writes", "已拦截陈旧写入"),
+        String(finalBlocked) + "/" + String(totalStale) + tr(" rejected, ", " 次拒绝，") + String(finalSuccess) + tr(" succeeded", " 次成功"),
+        tr("at this step: ", "本步骤：") + String(blocked) + tr(" rejected, ", " 次拒绝，") + String(success) + tr(" succeeded", " 次成功")
+      ));
+      stateGrid.appendChild(stateItem(
+        "Ledger Head",
+        state.event_cursor === undefined || state.event_cursor === null ? "—" : (tr("event cursor ", "事件游标 ") + state.event_cursor),
+        tr("sealed decisions: ", "封存决策：") + (((state.sealed_decision_ids || []).join(", ")) || "—")
+      ));
+      stateGrid.appendChild(stateItem(
+        tr("Pending Rechecks", "待复核集合"),
+        ((state.pending_recheck_ids || []).join(", ")) || "—",
+        state.handoff ? tr("handoff bundle active", "交接包已生效") : (state.fork ? tr("forked branch", "已分叉分支") : "")
+      ));
+      clear(detailBox);
+      detailBox.appendChild(textEl("div", tr("Active Step Detail", "当前步骤详情"), { className: "state-label" }));
+      detailBox.appendChild(textEl("div", stepTitle(step) + " · #" + (idx + 1), { className: "step-detail-title" }));
+      detailBox.appendChild(textEl("p", stepDesc(step), { className: "step-detail-desc" }));
+      var metaParts = [
+        tr("phase ", "阶段 ") + String(step.phase || "—"),
+        tr("status ", "状态 ") + String(step.status || "—")
+      ];
+      if (state.handoff) {
+        metaParts.push(tr("handoff ", "交接 ") + state.handoff.from_actor + " → " + state.handoff.to_actor);
+      }
+      if (state.fork) {
+        metaParts.push(tr("fork ", "分叉 ") + (state.fork.new_branch_id || "—"));
+      }
+      if (state.last_error) {
+        metaParts.push(tr("last error ", "最近错误 ") + state.last_error);
+      }
+      detailBox.appendChild(textEl("p", metaParts.join(" · "), { className: "step-detail-meta" }));
+    }
+
+    prevBtn.addEventListener("click", function () {
+      stopHandoffPlay();
+      handoffState.step = Math.max(0, handoffState.step - 1);
+      update();
+    });
+    nextBtn.addEventListener("click", function () {
+      stopHandoffPlay();
+      handoffState.step = Math.min(steps.length - 1, handoffState.step + 1);
+      update();
+    });
+    playBtn.addEventListener("click", function () {
+      if (handoffState.playing) {
+        stopHandoffPlay();
+        update();
+        return;
+      }
+      if (handoffState.step >= steps.length - 1) handoffState.step = 0;
+      handoffState.playing = true;
+      update();
+      handoffState.timer = window.setInterval(function () {
+        if (!handoffState.playing) return;
+        if (handoffState.step >= steps.length - 1) {
+          stopHandoffPlay();
+          update();
+          return;
+        }
+        handoffState.step += 1;
+        update();
+      }, 1500);
+    });
+    update();
+  }
+
+  // -----------------------------------------------------------------------
+  // Ablation section: Qwen2.5-7B 4-arm experiment + deepseek-flash supplement
+  // -----------------------------------------------------------------------
+
+  function qArmSlice(q, arm, slice) {
+    var metrics = (q && q.arm_metrics) || {};
+    var armRec = metrics[arm];
+    if (!armRec || typeof armRec !== "object") return {};
+    return armRec[slice] || {};
+  }
+
+  function metricLabelQ(metric) {
+    var map = {
+      mean_reward: tr("Mean Reward", "平均奖励"),
+      stage2_strict_accuracy: tr("Stage-2 Accuracy", "第二阶段准确率"),
+      strict_pass_rate: tr("Strict Pass Rate", "严格通过率"),
+      budget_violations_total: tr("Budget Violations", "预算违规数"),
+      unnecessary_change_rate: tr("Unnecessary Change Rate", "不必要改判率"),
+      recheck_precision: tr("Recheck Precision", "复核精确率")
+    };
+    return map[metric] || metric;
+  }
+
+  function comparisonPretty(cid) {
+    var map = {
+      full_stack_minus_bare: "full_stack − bare",
+      full_stack_minus_flat_log: "full_stack − flat_log",
+      full_stack_minus_dagmem: "full_stack − dagmem",
+      dagmem_minus_bare: "dagmem − bare",
+      dagmem_minus_flat_log: "dagmem − flat_log"
+    };
+    return map[cid] || String(cid).replace(/_minus_/g, " − ");
+  }
+
+  function domainScenarioCounts(q) {
+    var counts = { all: 0, materials: 0, software: 0 };
+    (q.episodes || []).forEach(function (ep) {
+      counts.all += 1;
+      if (ep.domain === "materials") counts.materials += 1;
+      else if (ep.domain === "software") counts.software += 1;
+    });
+    if (!counts.all && q.scenario_count) counts.all = q.scenario_count;
+    return counts;
+  }
+
+  function validDenomQ(q, domain) {
+    var n = 0;
+    (q.episodes || []).forEach(function (ep) {
+      if (ep.excluded) return;
+      if (domain === "all" || ep.domain === domain) n += 1;
+    });
+    return n;
+  }
+
+  function getQContrast(q, domain, comparisonId, metric) {
+    var list;
+    if (domain === "all") {
+      list = q.paired_contrasts || [];
+    } else {
+      list = (q.domain_paired_contrasts || []).filter(function (c) { return c.domain === domain; });
+    }
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (c.comparison_id === comparisonId && c.metric === metric) return c;
+    }
+    return null;
+  }
+
+  function qContrastText(q, domain, comparisonId, metric) {
+    var c = getQContrast(q, domain, comparisonId, metric);
+    if (!c) return "—";
+    return fmtSigned(c.diff, 4) + " [" + fmtBound(c.ci_low, 4) + ", " + fmtBound(c.ci_high, 4) + "]";
+  }
+
+  function renderQAblation(host, q) {
+    var counts = domainScenarioCounts(q);
+    var arms = (q.arms && q.arms.length) ? q.arms : ARM_ORDER_Q;
+    if (!ablationState.scenario || !findQEpisode(q, ablationState.scenario)) {
+      ablationState.scenario = findQEpisode(q, "software_var_0029")
+        ? "software_var_0029"
+        : ((q.episodes && q.episodes.length) ? q.episodes[0].id : null);
+    }
+    var body = [];
+    body.push(textEl("h3", tr(
+      "Qwen2.5-7B-Instruct: " + q.scenario_count + " development tasks × 4 arms",
+      "Qwen2.5-7B-Instruct：" + q.scenario_count + " 道开发题 × 4 臂"
+    )));
+    var regradeText = q.regrade_all_matched
+      ? tr(q.total_episodes + "/" + q.total_episodes + " offline re-grade matches", q.total_episodes + "/" + q.total_episodes + " 离线复评分一致")
+      : tr("offline re-grade mismatch", "离线复评分不一致");
+    body.push(textEl("p", tr(
+      q.model_id + " · subset " + q.subset + " · " + counts.materials + " materials + " + counts.software + " software = " +
+      q.scenario_count + " tasks · " + q.total_episodes + " trajectories · " + q.gpu_count + " × RTX 3090 · " +
+      fmtUsd(q.inference_api_cost_usd, 2) + " API cost · public blind overlap " + q.public_blind_overlap +
+      " · formal blind overlap " + q.formal_blind_overlap + " · " + regradeText + ".",
+      q.model_id + " · 子集 " + q.subset + " · " + counts.materials + " 道材料 + " + counts.software + " 道软件 = " +
+      q.scenario_count + " 题 · " + q.total_episodes + " 条轨迹 · " + q.gpu_count + " × RTX 3090 · " +
+      "API 成本 " + fmtUsd(q.inference_api_cost_usd, 2) + " · 公开盲测重叠 " + q.public_blind_overlap +
+      " · 正式盲测重叠 " + q.formal_blind_overlap + " · " + regradeText + "。"
+    ), { className: "note-small num" }));
+    var controls = el("div", { className: "controls-row" });
+    var domainGroup = el("div", { className: "segmented", role: "group", "aria-label": tr("Task domain", "题目领域") });
+    var domainDefs = [
+      ["all", tr("All ", "全部 ") + counts.all],
+      ["materials", tr("Materials ", "材料 ") + counts.materials],
+      ["software", tr("Software ", "软件 ") + counts.software]
+    ];
+    var domainButtons = {};
+    domainDefs.forEach(function (pair) {
+      var btn = el("button", {
+        type: "button",
+        text: pair[1],
+        "aria-pressed": ablationState.domain === pair[0] ? "true" : "false"
+      });
+      btn.addEventListener("click", function () {
+        ablationState.domain = pair[0];
+        Object.keys(domainButtons).forEach(function (k) {
+          domainButtons[k].setAttribute("aria-pressed", k === pair[0] ? "true" : "false");
+        });
+        updateCharts();
+      });
+      domainButtons[pair[0]] = btn;
+      domainGroup.appendChild(btn);
+    });
+    controls.appendChild(domainGroup);
+    var metricSelect = el("select", { "aria-label": tr("Metric", "指标") });
+    [
+      "mean_reward",
+      "stage2_strict_accuracy",
+      "strict_pass_rate",
+      "budget_violations_total",
+      "unnecessary_change_rate",
+      "recheck_precision"
+    ].forEach(function (m) {
+      var opt = el("option", { value: m, text: metricLabelQ(m) });
+      if (m === ablationState.metric) opt.selected = true;
+      metricSelect.appendChild(opt);
+    });
+    controls.appendChild(el("label", { className: "control-group" }, [
+      textEl("span", tr("Metric", "指标"), { className: "control-label" }),
+      metricSelect
+    ]));
+    body.push(controls);
+    var barsTitle = textEl("h4", "");
+    var barsHost = el("div", { className: "chart-box" });
+    body.push(barsTitle);
+    body.push(barsHost);
+    var forestTitle = textEl("h4", "");
+    var forestHost = el("div", { className: "chart-box" });
+    var forestNote = textEl("p", "", { className: "note-small" });
+    body.push(forestTitle);
+    body.push(forestNote);
+    body.push(forestHost);
+    var overallParagraph = document.createElement("p");
+    var overallFull = qArmSlice(q, "full_stack", "overall");
+    var overallBare = qArmSlice(q, "bare", "overall");
+    var overallFlat = qArmSlice(q, "flat_log", "overall");
+    var overallDag = qArmSlice(q, "dagmem", "overall");
+    overallParagraph.textContent = tr(
+      "All " + counts.all + " tasks: full_stack (Verifiers + SURE + dagmem) reaches mean reward " + fmtRatio(overallFull.mean_reward, 4) +
+      ", above bare (" + fmtRatio(overallBare.mean_reward, 4) + ", difference " + qContrastText(q, "all", "full_stack_minus_bare", "mean_reward") +
+      "), flat_log (" + fmtRatio(overallFlat.mean_reward, 4) + ", difference " + qContrastText(q, "all", "full_stack_minus_flat_log", "mean_reward") +
+      ") and dagmem alone (" + fmtRatio(overallDag.mean_reward, 4) + ", difference " + qContrastText(q, "all", "full_stack_minus_dagmem", "mean_reward") +
+      "). Budget violations drop from " + overallBare.budget_violations_total + " / " + overallFlat.budget_violations_total + " / " + overallDag.budget_violations_total +
+      " (bare / flat_log / dagmem) to " + overallFull.budget_violations_total + ". Recheck precision and recall are both " + fmtRatio(overallFull.recheck_precision, 3) + ".",
+      "全部 " + counts.all + " 题：full_stack（Verifiers + SURE + dagmem）平均奖励为 " + fmtRatio(overallFull.mean_reward, 4) +
+      "，高于 bare（" + fmtRatio(overallBare.mean_reward, 4) + "，差值 " + qContrastText(q, "all", "full_stack_minus_bare", "mean_reward") +
+      "）、flat_log（" + fmtRatio(overallFlat.mean_reward, 4) + "，差值 " + qContrastText(q, "all", "full_stack_minus_flat_log", "mean_reward") +
+      "）与单用 dagmem（" + fmtRatio(overallDag.mean_reward, 4) + "，差值 " + qContrastText(q, "all", "full_stack_minus_dagmem", "mean_reward") +
+      "）。预算违规从 bare / flat_log / dagmem 的 " + overallBare.budget_violations_total + " / " + overallFlat.budget_violations_total + " / " + overallDag.budget_violations_total +
+      " 降至 " + overallFull.budget_violations_total + "。复核精确率与召回率均为 " + fmtRatio(overallFull.recheck_precision, 3) + "。"
+    );
+    var matFull = qArmSlice(q, "full_stack", "materials");
+    var swFull = qArmSlice(q, "full_stack", "software");
+    var swDag = qArmSlice(q, "dagmem", "software");
+    var swBare = qArmSlice(q, "bare", "software");
+    var swValid = validDenomQ(q, "software");
+    var matFact = textEl("p", tr(
+      "Materials (" + (matFull.episode_count || counts.materials) + " tasks): dagmem alone already exceeds flat_log by " +
+      qContrastText(q, "materials", "dagmem_minus_flat_log", "mean_reward") + " in mean reward; full_stack reaches " +
+      fmtRatio(matFull.mean_reward, 4) + " and lowers unnecessary change rate to " + fmtPct(matFull.unnecessary_change_rate, 1) + ".",
+      "材料域（" + (matFull.episode_count || counts.materials) + " 题）：单用 dagmem 的平均奖励已比 flat_log 高 " +
+      qContrastText(q, "materials", "dagmem_minus_flat_log", "mean_reward") + "；full_stack 进一步提升至 " +
+      fmtRatio(matFull.mean_reward, 4) + "，不必要改判率降至 " + fmtPct(matFull.unnecessary_change_rate, 1) + "。"
+    ));
+    var swFact = textEl("p", tr(
+      "Software (" + (swFull.episode_count || counts.software) + " tasks): dagmem alone still triggers " + swDag.budget_violations_total +
+      " budget violations (mean reward " + fmtRatio(swDag.mean_reward, 4) + "); adding the Verifiers gateway and SURE content-fingerprint fine-grained reuse lowers budget violations to " +
+      swFull.budget_violations_total + " and raises mean reward to " + fmtRatio(swFull.mean_reward, 4) + ", with strict pass rate " +
+      (swFull.perfect_episodes !== undefined ? swFull.perfect_episodes : "—") + "/" + swValid + " = " + fmtPct(swFull.strict_pass_rate, 1) +
+      " versus " + (swBare.perfect_episodes !== undefined ? swBare.perfect_episodes : "—") + "/" + swValid + " for bare.",
+      "软件域（" + (swFull.episode_count || counts.software) + " 题）：单用 dagmem 仍触发 " + swDag.budget_violations_total +
+      " 次预算违规（平均奖励 " + fmtRatio(swDag.mean_reward, 4) + "）；叠加 Verifiers 网关与 SURE 内容指纹细粒度复用后，预算违规降至 " +
+      swFull.budget_violations_total + " 次，平均奖励升至 " + fmtRatio(swFull.mean_reward, 4) + "，严格通过率为 " +
+      (swFull.perfect_episodes !== undefined ? swFull.perfect_episodes : "—") + "/" + swValid + " = " + fmtPct(swFull.strict_pass_rate, 1) +
+      "，bare 为 " + (swBare.perfect_episodes !== undefined ? swBare.perfect_episodes : "—") + "/" + swValid + "。"
+    ));
+    body.push(el("div", { className: "fact-card" }, [
+      textEl("h4", tr("Overall results", "总体结果")),
+      overallParagraph
+    ]));
+    body.push(el("div", { className: "fact-card" }, [
+      textEl("h4", tr("Domain breakdown: contribution of each component", "分域拆解：各组件的贡献")),
+      matFact,
+      swFact
+    ]));
+    host.appendChild(card(body));
+
+    // Per-task selector card
+    var selectorBody = [];
+    selectorBody.push(textEl("h4", tr("Per-task four-arm comparison", "单题四臂对比")));
+    var selectorRow = el("div", { className: "selector-row" });
+    var select = el("select", { "aria-label": tr("Select task", "选择题目") });
+    var sortedEps = (q.episodes || []).slice().sort(function (a, b) { return String(a.id).localeCompare(String(b.id)); });
+    sortedEps.forEach(function (ep) {
+      var opt = el("option", { value: ep.id, text: ep.id + " (" + ep.domain + ")" });
+      if (ep.id === ablationState.scenario) opt.selected = true;
+      select.appendChild(opt);
+    });
+    selectorRow.appendChild(el("label", { className: "control-group" }, [
+      textEl("span", tr("Task", "题目"), { className: "control-label" }),
+      select
+    ]));
+    var quickWrap = el("div", { className: "button-row" });
+    var quickButtons = {};
+    ["software_var_0029", "software_base_0029", "software_base_0042", "materials_base_0054"].forEach(function (sid) {
+      if (!findQEpisode(q, sid)) return;
+      var btn = el("button", {
+        type: "button",
+        className: "btn" + (ablationState.scenario === sid ? " btn-active" : ""),
+        text: sid
+      });
+      btn.addEventListener("click", function () {
+        ablationState.scenario = sid;
+        select.value = sid;
+        updateQuick();
+        renderQTaskCards(taskCardsHost, q, findQEpisode(q, sid));
+      });
+      quickButtons[sid] = btn;
+      quickWrap.appendChild(btn);
+    });
+    selectorRow.appendChild(quickWrap);
+    selectorBody.push(selectorRow);
+    var taskCardsHost = el("div", {});
+    selectorBody.push(taskCardsHost);
+    function updateQuick() {
+      Object.keys(quickButtons).forEach(function (sid) {
+        quickButtons[sid].className = "btn" + (ablationState.scenario === sid ? " btn-active" : "");
+      });
+    }
+    select.addEventListener("change", function () {
+      ablationState.scenario = select.value;
+      updateQuick();
+      renderQTaskCards(taskCardsHost, q, findQEpisode(q, select.value));
+    });
+    renderQTaskCards(taskCardsHost, q, findQEpisode(q, ablationState.scenario));
+    host.appendChild(card(selectorBody));
+
+    metricSelect.addEventListener("change", function () {
+      ablationState.metric = metricSelect.value;
+      updateCharts();
+    });
+
+    function updateCharts() {
+      var metric = ablationState.metric;
+      var sliceName = ablationState.domain === "all" ? "overall" : ablationState.domain;
+      var domainLabel = ablationState.domain === "all"
+        ? tr("All tasks", "全部题目")
+        : (ablationState.domain === "materials" ? tr("Materials", "材料") : tr("Software", "软件"));
+      barsTitle.textContent = tr("Arm comparison — ", "四臂对比 — ") + metricLabelQ(metric) + tr(" (", "（") + domainLabel + tr(")", "）");
+      var isCount = metric === "budget_violations_total";
+      var items = arms.map(function (arm) {
+        var slice = qArmSlice(q, arm, sliceName);
+        var value = slice[metric];
+        return {
+          label: arm,
+          value: isFiniteNum(value) ? Number(value) : null,
+          display: isFiniteNum(value) ? (isCount ? String(Math.round(value)) : fmtRatio(value, 4)) : "—",
+          cls: "fill-arm-" + arm,
+          tooltip: arm + " · " + metricLabelQ(metric) + " · " + domainLabel + ": " + (isFiniteNum(value) ? (isCount ? String(Math.round(value)) : fmtRatio(value, 4)) : "—")
+        };
+      });
+      drawHorizontalBars(barsHost, {
+        items: items,
+        axisFmt: isCount ? "int" : "ratio2",
+        ariaLabel: barsTitle.textContent
+      });
+      var contrastMetrics = [
+        "mean_reward", "stage2_strict_accuracy", "strict_pass_rate", "unnecessary_change_rate",
+        "false_accept_rate", "recheck_precision", "recheck_recall"
+      ];
+      var contrastAvailable = contrastMetrics.indexOf(metric) >= 0;
+      var forestMetric = contrastAvailable ? metric : "mean_reward";
+      forestTitle.textContent = tr("Paired contrasts — ", "配对差值 — ") + metricLabelQ(forestMetric) + tr(" (", "（") + domainLabel + tr(")", "）");
+      forestNote.textContent = contrastAvailable
+        ? tr("2,000 paired cluster-bootstrap resamples; the dashed vertical line marks zero. Intervals are updated with the domain selector.", "2,000 次配对聚类 bootstrap 重采样；竖虚线为 0 值。置信区间随领域切换联动更新。")
+        : tr("Paired bootstrap contrasts are not defined for budget violations; the forest plot shows mean_reward.", "预算违规数没有配对 bootstrap 对比；森林图显示 mean_reward。");
+      var list = ablationState.domain === "all"
+        ? (q.paired_contrasts || [])
+        : (q.domain_paired_contrasts || []).filter(function (c) { return c.domain === ablationState.domain; });
+      var rows = COMPARISON_ORDER_Q.map(function (cid) {
+        var found = null;
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].comparison_id === cid && list[i].metric === forestMetric) { found = list[i]; break; }
+        }
+        return {
+          label: comparisonPretty(cid),
+          diff: found ? found.diff : null,
+          lo: found ? found.ci_low : null,
+          hi: found ? found.ci_high : null,
+          tooltip: comparisonPretty(cid) + " · " + metricLabelQ(forestMetric) + " · " + domainLabel +
+            (found ? ": " + fmtSigned(found.diff, 4) + " [" + fmtBound(found.ci_low, 4) + ", " + fmtBound(found.ci_high, 4) + "]" : ": NA")
+        };
+      });
+      drawQForest(forestHost, {
+        rows: rows,
+        ariaLabel: forestTitle.textContent
+      });
+    }
+    updateCharts();
+  }
+
+  function decodeP52Episode(e) {
+    return {
+      arm: e.a || (e.harness ? e.harness + "__" + (e.memory_arm || e.memory || "") : ""),
+      scenario_id: e.s || e.scenario_id,
+      domain: e.d || e.domain,
+      seed: e.sd !== undefined ? e.sd : e.seed,
+      challenge: e.ch || e.challenge,
+      stage1_score_exact: e.s1 || (e.outcome && e.outcome.stage1_score_exact) || "—",
+      stage2_score_exact: e.s2 || (e.outcome && e.outcome.stage2_score_exact) || "—",
+      reward: e.r !== undefined ? e.r : (e.outcome ? Number(e.outcome.stage1_score_exact ? 0 : 0) : 0),
+      perfect: e.p !== undefined ? e.p : !!(e.outcome && e.outcome.perfect),
+      tool_calls: e.tc !== undefined ? e.tc : (e.outcome && e.outcome.tool_calls),
+      budget_spent: e.bs !== undefined ? e.bs : (e.outcome && e.outcome.budget_spent),
+      total_tokens: e.tk !== undefined ? e.tk : (e.tokens && e.tokens.total_tokens),
+      cost_usd: e.c !== undefined ? e.c : (e.cost && e.cost.cost_usd),
+      latency_s: e.l !== undefined ? e.l : e.latency_s,
+      failure_categories: e.f || [],
+      stage1_claims: decodeClaims(e.c1 || (e.outcome && e.outcome.stage1_claims)),
+      stage2_claims: decodeClaims(e.c2 || (e.outcome && e.outcome.stage2_claims))
+    };
+  }
+
+  function renderBSupplement(host, b) {
+    var scope = b.scope || {};
+    var body = [];
+    body.push(textEl("h3", tr(
+      "Supplementary comparison: deepseek-flash cross-harness and memory arms",
+      "补充对照：deepseek-flash 跨框架与记忆臂"
+    )));
+    body.push(textEl("p", tr(
+      scope.model_id + " · temperature " + scope.temperature + " × " + scope.scenario_count + " scenarios × " + scope.seed_count +
+      " seeds = " + scope.primary_episode_count + " primary trajectories (+" + scope.auxiliary_episode_count + " auxiliary) · cost " +
+      fmtUsd(scope.total_cost_usd, 2) + " / " + fmtUsd(scope.hard_stop_usd, 2) + " hard cap · blind overlap " + scope.blind_group_overlap + ".",
+      scope.model_id + " · 温度 " + scope.temperature + " × " + scope.scenario_count + " 情景 × " + scope.seed_count +
+      " 个种子 = " + scope.primary_episode_count + " 条主轨迹（+" + scope.auxiliary_episode_count + " 条辅助）· 成本 " +
+      fmtUsd(scope.total_cost_usd, 2) + " / " + fmtUsd(scope.hard_stop_usd, 2) + " 硬上限 · 盲测重叠 " + scope.blind_group_overlap + "。"
+    ), { className: "note-small num" }));
+    var arms = b.arms || [];
+    var items = arms.map(function (arm, idx) {
+      var m = (arm.metrics || {}).episode_reward || {};
+      var isNa = !!m.is_na || !isFiniteNum(m.value);
+      return {
+        label: arm.id,
+        value: isNa ? null : m.value,
+        display: isNa ? "—" : fmtRatio(m.value, 4),
+        cls: "fill-s" + ((idx % 5) + 1),
+        tooltip: arm.id + " · episode_reward: " + (isNa ? "NA" : fmtRatio(m.value, 4)) +
+          (isNa ? "" : " (95% CI " + fmtRatio(m.ci_low, 4) + " – " + fmtRatio(m.ci_high, 4) + ")")
+      };
+    });
+    var barHost = el("div", { className: "chart-box" });
+    body.push(textEl("h4", tr("Mean episode reward by arm", "各实验臂平均 episode reward")));
+    body.push(barHost);
+    drawHorizontalBars(barHost, {
+      items: items,
+      axisFmt: "ratio2",
+      left: 172,
+      width: 860,
+      ariaLabel: tr("deepseek-flash mean episode reward by arm", "deepseek-flash 各实验臂平均 episode reward")
+    });
+    function findPair(id) {
+      var list = b.paired || [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === id && list[i].metric === "episode_reward") return list[i];
+      }
+      return null;
+    }
+    function pairText(p) {
+      if (!p) return "—";
+      return fmtSigned(p.diff, 3) + " [" + fmtBound(p.lo, 3) + ", " + fmtBound(p.hi, 3) + "]";
+    }
+    var pNoMem = findPair("dagmem_minus_no_memory");
+    var pFlat = findPair("dagmem_minus_flat_log");
+    body.push(textEl("p", tr(
+      "With Claude Code and deepseek-flash fixed, dagmem exceeds no_memory by " + pairText(pNoMem) +
+      ". On the " + scope.scenario_count + " tasks, dagmem versus flat_log is " + pairText(pFlat) +
+      ", with the lower 95% CI bound at zero.",
+      "固定 Claude Code 与 deepseek-flash 时，dagmem 比无记忆（no_memory）高 " + pairText(pNoMem) +
+      "；在 " + scope.scenario_count + " 题的比较中，dagmem 相对 flat_log 的差值为 " + pairText(pFlat) +
+      "，置信区间下界触零。"
+    ), { className: "note-small" }));
+    var crossGrid = el("div", { className: "stat-grid" });
+    [["claude__dagmem", "Claude"], ["codex__dagmem", "Codex"], ["pi__dagmem", "Pi"]].forEach(function (pair) {
+      var arm = null;
+      arms.forEach(function (a) { if (a.id === pair[0]) arm = a; });
+      if (!arm) return;
+      var m = (arm.metrics || {}).episode_reward || {};
+      var isNa = !!m.is_na || !isFiniteNum(m.value);
+      crossGrid.appendChild(statCard(
+        pair[1] + " · dagmem",
+        isNa ? "—" : fmtRatio(m.value, 4),
+        isNa ? "" : tr("95% CI ", "95% CI ") + "[" + fmtRatio(m.ci_low, 4) + ", " + fmtRatio(m.ci_high, 4) + "]"
+      ));
+    });
+    if (crossGrid.childNodes.length) {
+      body.push(textEl("h4", tr("Claude / Codex / Pi under dagmem", "Claude / Codex / Pi 在 dagmem 下的表现")));
+      body.push(crossGrid);
+    }
+    host.appendChild(card(body));
+  }
+
+  function renderAblation() {
+    var host = document.getElementById("ablation-host");
+    if (!host) return;
+    clear(host);
+    if (VIEWS.Q) {
+      renderQAblation(host, VIEWS.Q);
+    } else {
+      host.appendChild(card([emptyNote(
+        tr("Open-model four-arm ablation not loaded", "开源模型四臂消融未加载"),
+        tr("Pass --evidence-dir evidence or --ablation-dir <dir> to load summary.json and episodes.jsonl.", "请传入 --evidence-dir evidence 或 --ablation-dir <dir> 以加载 summary.json 与 episodes.jsonl。"),
+        "recheck viz --evidence-dir evidence --ablation-dir evidence/ablation_qwen7b_4arm --out report.html --lang zh"
+      )]));
+    }
+    if (VIEWS.B) {
+      renderBSupplement(host, VIEWS.B);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // Single-step RL section
+  // -----------------------------------------------------------------------
+
+  function decodeP62Side(side) {
+    if (!side) return null;
+    return {
+      reward: side.r,
+      perfect: side.p,
+      stage1_score_exact: side.s1,
+      stage2_score_exact: side.s2,
+      tool_calls: side.tc,
+      budget_spent: side.bs,
+      false_accept_cap_applied: side.cap,
+      stage1_claims: decodeClaims(side.c1),
+      stage2_claims: decodeClaims(side.c2)
+    };
+  }
+
+  function renderRl() {
+    var host = document.getElementById("rl-host");
+    if (!host) return;
+    clear(host);
+    var vd = VIEWS.D;
+    if (!vd) {
+      host.appendChild(card([emptyNote(
+        tr("Single-step RL diagnostic not loaded", "单步 RL 链路诊断未加载"),
+        tr("Pass --evidence-dir evidence or --p62-dir <dir> to load the 350-scenario base versus step_1 records.", "请传入 --evidence-dir evidence 或 --p62-dir <dir> 以加载 350 题 base 与 step_1 记录。"),
+        "recheck viz --evidence-dir evidence --p62-dir evidence/P6.2/01 --out report.html --lang zh"
+      )]));
+      return;
+    }
+    var scope = vd.scope || {};
+    var erratum = vd.erratum || {};
+    var recomputed = vd.recomputed || {};
+    var validBase = erratum.valid_base !== undefined ? erratum.valid_base : "—";
+    var validStep = erratum.valid_step1 !== undefined ? erratum.valid_step1 : "—";
+    var baseStrict = (erratum.true_perfect_base !== undefined ? erratum.true_perfect_base : "—") + "/" + validBase;
+    var stepStrict = (erratum.true_perfect_step1 !== undefined ? erratum.true_perfect_step1 : "—") + "/" + validStep;
+    var partialBase = erratum.partial_base !== undefined ? erratum.partial_base : "—";
+    var partialStep = erratum.partial_step1 !== undefined ? erratum.partial_step1 : "—";
+    var recBase = (recomputed.base && recomputed.base.overall) || {};
+    var recStep = (recomputed.step1 && recomputed.step1.overall) || {};
+    var recBaseMat = (recomputed.base && recomputed.base.materials) || {};
+    var recStepMat = (recomputed.step1 && recomputed.step1.materials) || {};
+    var recBaseSw = (recomputed.base && recomputed.base.software) || {};
+    var recStepSw = (recomputed.step1 && recomputed.step1.software) || {};
+    var body = [];
+    body.push(textEl("h3", tr(
+      "Qwen2.5-1.5B-Instruct: single-step blind comparison (350 tasks)",
+      "Qwen2.5-1.5B-Instruct：单步盲测前后对比（350 题）"
+    )));
+    var alloc = scope.allocated_gpu_count !== undefined ? scope.allocated_gpu_count : "—";
+    var totalGpu = scope.total_gpu_count !== undefined ? scope.total_gpu_count : "—";
+    body.push(textEl("p", tr(
+      scope.model_id + " · " + alloc + " / " + totalGpu + " × RTX 3090 (" + (scope.host_alias || "gpu-baremetal-8x3090") + ") · backend " +
+      (scope.backend || "—") + " · max_steps=" + scope.max_steps + " · admitted groups " + scope.admitted_groups +
+      " (" + scope.zero_variance_groups + " zero-variance) · " + scope.blind_scenario_count + "-task public-test blind slice.",
+      scope.model_id + " · " + alloc + " / " + totalGpu + " × RTX 3090（" + (scope.host_alias || "gpu-baremetal-8x3090") + "）· 后端 " +
+      (scope.backend || "—") + " · max_steps=" + scope.max_steps + " · 准入训练组 " + scope.admitted_groups +
+      "（" + scope.zero_variance_groups + " 组零方差）· " + scope.blind_scenario_count + " 题公开测试盲测切片。"
+    ), { className: "note-small num" }));
+    var tiles = el("div", { className: "stat-grid" });
+    tiles.appendChild(statCard(
+      tr("Strict pass rate (outcome.perfect)", "严格完整通过率（outcome.perfect）"),
+      baseStrict + " → " + stepStrict,
+      fmtPct(erratum.true_strict_base, 1) + " → " + fmtPct(erratum.true_strict_step1, 1)
+    ));
+    tiles.appendChild(statCard(
+      tr("Nonzero partial-credit tasks", "非零部分得分题数"),
+      partialBase + "/" + validBase + " → " + partialStep + "/" + validStep,
+      tr("materials ", "材料 ") + (recBaseMat.nonzero_reward_episodes !== undefined ? recBaseMat.nonzero_reward_episodes : "—") +
+      " → " + (recStepMat.nonzero_reward_episodes !== undefined ? recStepMat.nonzero_reward_episodes : "—") +
+      tr(" · software ", " · 软件 ") + (recBaseSw.nonzero_reward_episodes !== undefined ? recBaseSw.nonzero_reward_episodes : "—") +
+      " → " + (recStepSw.nonzero_reward_episodes !== undefined ? recStepSw.nonzero_reward_episodes : "—")
+    ));
+    tiles.appendChild(statCard(
+      tr("Mean reward", "平均奖励"),
+      fmtRatio(erratum.mean_reward_base, 4) + " → " + fmtRatio(erratum.mean_reward_step1, 4),
+      tr("mean capped episode reward", "封顶后平均 episode reward")
+    ));
+    tiles.appendChild(statCard(
+      tr("Unnecessary change rate", "不必要改判率"),
+      fmtPct(erratum.unnecessary_base, 1) + " → " + fmtPct(erratum.unnecessary_step1, 1),
+      tr("higher rate indicates regression", "上升表示退化")
+    ));
+    body.push(tiles);
+    body.push(legend([
+      { label: tr("Base", "Base"), swatch: "swatch-base" },
+      { label: tr("Step 1", "Step 1"), swatch: "swatch-step1" }
+    ]));
+    var chartHost = el("div", { className: "chart-box" });
+    body.push(textEl("h4", tr("Base versus step_1 across four metrics", "四项指标 base 与 step_1 对比")));
+    body.push(chartHost);
+    var partialBaseRate = (validBase && validBase !== "—") ? Number(partialBase) / Number(validBase) : 0;
+    var partialStepRate = (validStep && validStep !== "—") ? Number(partialStep) / Number(validStep) : 0;
+    var meanMax = Math.max(
+      isFiniteNum(erratum.mean_reward_base) ? erratum.mean_reward_base : 0,
+      isFiniteNum(erratum.mean_reward_step1) ? erratum.mean_reward_step1 : 0,
+      0.001
+    ) * 1.2;
+    var chartRows = [
+      {
+        label: tr("Strict pass rate", "严格完整通过率"),
+        base: erratum.true_strict_base,
+        step1: erratum.true_strict_step1,
+        max: 1,
+        baseText: baseStrict + " (" + fmtPct(erratum.true_strict_base, 1) + ")",
+        stepText: stepStrict + " (" + fmtPct(erratum.true_strict_step1, 1) + ")",
+        tooltip: tr("Strict pass rate: ", "严格完整通过率：") + baseStrict + " → " + stepStrict
+      },
+      {
+        label: tr("Nonzero partial-credit tasks", "非零部分得分题数"),
+        base: erratum.partial_base,
+        step1: erratum.partial_step1,
+        max: Math.max(Number(validBase) || 1, Number(validStep) || 1),
+        baseText: partialBase + "/" + validBase + " (" + fmtPct(partialBaseRate, 1) + ")",
+        stepText: partialStep + "/" + validStep + " (" + fmtPct(partialStepRate, 1) + ")",
+        tooltip: tr("Nonzero partial-credit tasks: ", "非零部分得分题数：") + partialBase + " → " + partialStep
+      },
+      {
+        label: tr("Mean reward", "平均奖励"),
+        base: erratum.mean_reward_base,
+        step1: erratum.mean_reward_step1,
+        max: meanMax,
+        baseText: fmtRatio(erratum.mean_reward_base, 4),
+        stepText: fmtRatio(erratum.mean_reward_step1, 4),
+        tooltip: tr("Mean reward: ", "平均奖励：") + fmtRatio(erratum.mean_reward_base, 4) + " → " + fmtRatio(erratum.mean_reward_step1, 4)
+      },
+      {
+        label: tr("Unnecessary change rate", "不必要改判率"),
+        base: erratum.unnecessary_base,
+        step1: erratum.unnecessary_step1,
+        max: 1,
+        baseText: fmtPct(erratum.unnecessary_base, 1),
+        stepText: fmtPct(erratum.unnecessary_step1, 1),
+        tooltip: tr("Unnecessary change rate: ", "不必要改判率：") + fmtPct(erratum.unnecessary_base, 1) + " → " + fmtPct(erratum.unnecessary_step1, 1)
+      }
+    ];
+    drawPairedRows(chartHost, {
+      rows: chartRows,
+      ariaLabel: tr("Base versus step_1 blind re-evaluation comparison", "base 与 step_1 盲测重评前后对比")
+    });
+    body.push(textEl("p", tr(
+      "Each row uses its own scale. Strict pass rate is zero at both checkpoints, so its bars have zero length. The rise in mean reward comes from partial credit while strict pass rate stays at zero; the unnecessary change rate increases from " +
+      fmtPct(erratum.unnecessary_base, 1) + " to " + fmtPct(erratum.unnecessary_step1, 1) + ".",
+      "每行使用各自刻度。两个检查点的严格通过率均为零，因此对应条形长度为零。平均奖励上升来自部分得分，而严格通过率保持为零；不必要改判率从 " +
+      fmtPct(erratum.unnecessary_base, 1) + " 上升到 " + fmtPct(erratum.unnecessary_step1, 1) + "。"
+    ), { className: "note-small" }));
+    host.appendChild(card(body));
+
+    // Single-task breakdown
+    var eps = vd.episodes || [];
+    var target = null;
+    for (var i = 0; i < eps.length; i++) { if (eps[i].id === "software_base_0016") { target = eps[i]; break; } }
+    if (!target) {
+      for (var j = 0; j < eps.length; j++) {
+        if (eps[j].d === "software" && eps[j].delta === "improved") { target = eps[j]; break; }
+      }
+    }
+    if (!target && eps.length) target = eps[0];
+    if (target) {
+      var base = decodeP62Side(target.b);
+      var step1 = decodeP62Side(target.s);
+      var baseReward = (base && isFiniteNum(base.reward)) ? Number(base.reward) : 0;
+      var stepReward = (step1 && isFiniteNum(step1.reward)) ? Number(step1.reward) : 0;
+      var detailBody = [];
+      detailBody.push(textEl("h4", tr("Single-task breakdown — ", "单题剖析 — ") + target.id));
+      detailBody.push(el("div", { className: "seed-head" }, [
+        badge(target.d || "—", target.d === "materials" ? "accent" : "muted"),
+        badge(tr("change: ", "变化：") + (target.delta || "—"), target.delta === "improved" ? "ok" : (target.delta === "regressed" ? "danger" : "muted"))
+      ]));
+      function sideBlock(title, side) {
+        var block = el("div", { className: "claim-block" });
+        block.appendChild(textEl("div", title, { className: "claim-block-title" }));
+        if (!side) {
+          block.appendChild(textEl("p", "—", { className: "muted" }));
+          return block;
+        }
+        block.appendChild(el("div", { className: "stat-value" }, fmtRatio(side.reward, 2)));
+        block.appendChild(el("div", { className: "kv-list" }, [
+          kvRow(tr("Stage-1 score", "第一阶段得分"), side.stage1_score_exact),
+          kvRow(tr("Stage-2 score", "第二阶段得分"), side.stage2_score_exact),
+          kvRow(tr("Perfect", "满分"), side.perfect ? tr("yes", "是") : tr("no", "否")),
+          kvRow(tr("Tool calls", "工具调用数"), side.tool_calls),
+          kvRow(tr("Budget spent", "预算消耗"), side.budget_spent),
+          kvRow(tr("False-accept cap", "误通过上限"), side.false_accept_cap_applied ? tr("yes", "是") : tr("no", "否"))
+        ]));
+        block.appendChild(textEl("div", tr("Stage-1 claims", "第一阶段 Claims"), { className: "claim-block-title" }));
+        block.appendChild(claimsBadges(side.stage1_claims));
+        block.appendChild(textEl("div", tr("Stage-2 claims", "第二阶段 Claims"), { className: "claim-block-title" }));
+        block.appendChild(claimsBadges(side.stage2_claims));
+        return block;
+      }
+      detailBody.push(el("div", { className: "two-col" }, [
+        sideBlock("Base", base),
+        sideBlock("Step 1", step1)
+      ]));
+      var s1Base = base && base.stage1_score_exact ? base.stage1_score_exact : "—";
+      var s2Base = base && base.stage2_score_exact ? base.stage2_score_exact : "—";
+      var s1Step = step1 && step1.stage1_score_exact ? step1.stage1_score_exact : "—";
+      var s2Step = step1 && step1.stage2_score_exact ? step1.stage2_score_exact : "—";
+      detailBody.push(textEl("p", tr(
+        "In " + target.id + ", base scores " + baseReward.toFixed(2) + " (Stage 1 " + s1Base + ", Stage 2 " + s2Base +
+        ") and step_1 scores " + stepReward.toFixed(2) + " (Stage 1 " + s1Step + ", Stage 2 " + s2Step +
+        "). Step 1 earns Stage-1 credit once the output parses as valid JSON and matches the schema, while Stage 2 remains " + s2Step +
+        "; the episode is still non-perfect, which explains why mean reward rises while strict pass rate stays at " + stepStrict + ".",
+        "在 " + target.id + " 中，base 得 " + baseReward.toFixed(2) + "（第一阶段 " + s1Base + "，第二阶段 " + s2Base +
+        "），step_1 得 " + stepReward.toFixed(2) + "（第一阶段 " + s1Step + "，第二阶段 " + s2Step +
+        "）。step_1 学会输出可解析且符合格式的 JSON 后拿到第一阶段 " + s1Step + "，但第二阶段仍为 " + s2Step +
+        "；该题仍未满分，因此平均奖励上升而严格通过率仍为 " + stepStrict + "。"
+      ), { className: "note-small" }));
+      host.appendChild(card(detailBody));
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // Appendix datasets
+  // -----------------------------------------------------------------------
+
+  function decodeP62SideForExplorer(side) {
+    return decodeP62Side(side);
+  }
+
+  function renderProvenance() {
+    var prov = document.getElementById("appendix-provenance");
+    if (!prov) return;
+    var demo = DATA.demo_source === "file"
+      ? "evidence/P7.1/02/sanitized_example.json"
+      : "offline repro_demo";
+    prov.textContent = tr(
+      "Data provenance — handoff and task replay: " + demo + " (schema " + DATA.schema_version + "); open-model four-arm ablation: evidence/ablation_qwen7b_4arm/{summary.json, episodes.jsonl}; deepseek-flash cross-harness: evidence/P5.2/02; deterministic memory ablation: evidence/P4.1/02; single-step RL diagnostic: evidence/P6.2/01. Views loaded: " + (DATA.views_available || []).join(", ") + ".",
+      "数据溯源 — 接续与任务回放：" + demo + "（模式 " + DATA.schema_version + "）；开源模型四臂消融：evidence/ablation_qwen7b_4arm/{summary.json, episodes.jsonl}；deepseek-flash 跨框架：evidence/P5.2/02；确定性记忆消融：evidence/P4.1/02；单步 RL 链路诊断：evidence/P6.2/01。已加载视图：" + (DATA.views_available || []).join(", ") + "。"
+    );
+  }
+
+  function renderAppendixQ(container) {
     clear(container);
-    var vb = DATA.views ? DATA.views.B : null;
+    var q = VIEWS.Q;
+    if (!q) {
+      container.appendChild(emptyNote(tr("Dataset not loaded", "数据集未加载"), tr("Run recheck viz with --evidence-dir or --ablation-dir.", "请使用 --evidence-dir 或 --ablation-dir 生成报告。"), ""));
+      return;
+    }
+    container.appendChild(textEl("h3", tr(
+      "Qwen2.5-7B-Instruct 48-task × 4-arm trajectories",
+      "Qwen2.5-7B-Instruct 48 题 × 4 臂轨迹"
+    )));
+    var binaries = q.binaries || {};
+    container.appendChild(textEl("p", tr(
+      "Model " + q.model_id + " · subset " + q.subset + " · " + q.scenario_count + " tasks · " + q.total_episodes +
+      " trajectories · regrade all matched: " + (q.regrade_all_matched ? "yes" : "no") +
+      " · public/formal blind overlap " + q.public_blind_overlap + "/" + q.formal_blind_overlap +
+      " · " + (binaries.dagmem_version || "dagmem") + " · SURE " + (binaries.sure_source || "—") + ". Selection rule: " + (q.selection_rule || "—") + ".",
+      "模型 " + q.model_id + " · 子集 " + q.subset + " · " + q.scenario_count + " 题 · " + q.total_episodes +
+      " 条轨迹 · 离线复评分一致：" + (q.regrade_all_matched ? "是" : "否") +
+      " · 公开/正式盲测重叠 " + q.public_blind_overlap + "/" + q.formal_blind_overlap +
+      " · " + (binaries.dagmem_version || "dagmem") + " · SURE " + (binaries.sure_source || "—") + "。选择规则：" + (q.selection_rule || "—") + "。"
+    ), { className: "note-small" }));
+    var controls = el("div", { className: "filter-row" });
+    var searchInput = el("input", {
+      type: "search",
+      "aria-label": tr("Search scenario or arm", "搜索题目或实验臂"),
+      placeholder: tr("Search scenario_id or arm", "搜索 scenario_id 或实验臂")
+    });
+    var domainSelect = el("select", { "aria-label": tr("Domain filter", "领域过滤") });
+    [["all", tr("All domains", "全部领域")], ["materials", tr("Materials", "材料")], ["software", tr("Software", "软件")]].forEach(function (pair) {
+      domainSelect.appendChild(el("option", { value: pair[0], text: pair[1] }));
+    });
+    var countSpan = textEl("span", "", { className: "note-small num" });
+    controls.appendChild(el("label", { className: "control-group" }, [textEl("span", tr("Search", "搜索"), { className: "control-label" }), searchInput]));
+    controls.appendChild(el("label", { className: "control-group" }, [textEl("span", tr("Domain", "领域"), { className: "control-label" }), domainSelect]));
+    controls.appendChild(countSpan);
+    container.appendChild(controls);
+    var tableHost = el("div", {});
+    container.appendChild(tableHost);
+    var rows = [];
+    (q.episodes || []).forEach(function (ep) {
+      ((q.arms && q.arms.length) ? q.arms : ARM_ORDER_Q).forEach(function (arm) {
+        var r = ep.arms ? ep.arms[arm] : null;
+        if (!r) return;
+        rows.push({
+          scenario: ep.id,
+          domain: ep.domain,
+          arm: arm,
+          stage1: ep.stage1_score_exact,
+          stage2: r.stage2_score_exact,
+          reward: r.reward,
+          perfect: r.perfect,
+          tool_calls: r.tool_calls,
+          budget_violations: r.budget_violations,
+          false_accept_cap: r.false_accept_cap,
+          dagmem_cli_calls: r.dagmem_cli_calls,
+          total_tokens: r.total_tokens,
+          recheck_set: r.recheck_set || [],
+          gold_recheck_set: r.gold_recheck_set || [],
+          claims: r.stage2_claims_summary || [],
+          excluded: ep.excluded
+        });
+      });
+    });
+    function renderTable() {
+      var query = (searchInput.value || "").trim().toLowerCase();
+      var domain = domainSelect.value || "all";
+      var filtered = rows.filter(function (r) {
+        if (domain !== "all" && r.domain !== domain) return false;
+        if (!query) return true;
+        var hay = (r.scenario + " " + r.arm + " " + r.claims.join(" ")).toLowerCase();
+        return hay.indexOf(query) >= 0;
+      });
+      countSpan.textContent = tr(
+        "Showing " + filtered.length + " of " + rows.length + " trajectories",
+        "显示 " + filtered.length + " / " + rows.length + " 条轨迹"
+      );
+      clear(tableHost);
+      tableHost.appendChild(buildTable({
+        id: "appendix-q-caption",
+        caption: tr(
+          "All 48 tasks × 4 arms = 192 trajectories (searchable, filterable by domain)",
+          "全部 48 题 × 4 臂 = 192 条轨迹（可搜索、可按领域过滤）"
+        ),
+        columns: [
+          { label: "scenario_id", mono: true },
+          { label: tr("Domain", "领域") },
+          { label: "arm" },
+          { label: "Stage-1", align: "right" },
+          { label: "Stage-2", align: "right" },
+          { label: "Reward", align: "right" },
+          { label: "Perfect" },
+          { label: "Tool calls", align: "right" },
+          { label: "Budget violations", align: "right" },
+          { label: "False-accept cap" },
+          { label: "dagmem CLI", align: "right" },
+          { label: "Tokens", align: "right" },
+          { label: "Recheck set" },
+          { label: "Gold recheck set" },
+          { label: "Stage-2 claims" },
+          { label: tr("Excluded", "已排除") }
+        ],
+        rows: filtered.map(function (r) {
+          return [
+            r.scenario,
+            r.domain,
+            r.arm,
+            r.stage1,
+            r.stage2,
+            fmtRatio(r.reward, 4),
+            r.perfect ? tr("yes", "是") : tr("no", "否"),
+            r.tool_calls,
+            r.budget_violations,
+            r.false_accept_cap ? tr("yes", "是") : tr("no", "否"),
+            r.dagmem_cli_calls,
+            fmtInt(r.total_tokens),
+            (r.recheck_set || []).join(", ") || "—",
+            (r.gold_recheck_set || []).join(", ") || "—",
+            (r.claims || []).join("; ") || "—",
+            r.excluded ? tr("yes", "是") : tr("no", "否")
+          ];
+        }),
+        rowHeaderIndex: 0,
+        scroll: true
+      }));
+    }
+    searchInput.addEventListener("input", renderTable);
+    domainSelect.addEventListener("change", renderTable);
+    renderTable();
+  }
+
+  function renderAppendixB(container) {
+    clear(container);
+    var vb = VIEWS.B;
     if (!vb) {
-      container.appendChild(emptyState("B", "recheck viz --out report.html --evidence-dir evidence --p52-dir evidence/P5.2/02"));
+      container.appendChild(emptyNote(tr("Dataset not loaded", "数据集未加载"), tr("Run recheck viz with --evidence-dir or --p52-dir.", "请使用 --evidence-dir 或 --p52-dir 生成报告。"), ""));
       return;
     }
     var eps = (vb.episodes || []).map(decodeP52Episode);
     var arms = vb.arms || [];
     var scenarios = vb.scenarios || [];
-    var root = el("div", { className: "stack" });
     var scope = vb.scope || {};
-    var scopeLine = [
-      t("b_scope_model") + ": " + (scope.model_id || "—"),
-      t("b_scope_temp") + ": " + (scope.temperature !== null && scope.temperature !== undefined ? scope.temperature : "—"),
-      t("b_scope_design") + ": " + (scope.scenario_count || 0) + " × " + (scope.seed_count || 0) + " = " + (scope.primary_episode_count || 0) + " + " + (scope.auxiliary_episode_count || 0) + " " + t("b_aux_short"),
-      t("b_scope_cost") + ": " + fmtUsd(scope.total_cost_usd, 2) + (scope.hard_stop_usd !== null && scope.hard_stop_usd !== undefined ? " / " + fmtUsd(scope.hard_stop_usd, 2) + " " + t("b_hard_cap") : ""),
-      t("b_scope_blind") + ": " + (scope.blind_group_overlap !== null && scope.blind_group_overlap !== undefined ? scope.blind_group_overlap : "—")
-    ].join(" · ");
-    root.appendChild(el("div", { className: "banner banner-info" }, [
-      textEl("div", t("b_scope_title"), { className: "banner-title" }),
-      textEl("p", scopeLine, { className: "num" })
-    ]));
-
-    // Bar chart section
-    var barCard = el("div", { className: "stack" });
-    barCard.appendChild(textEl("h2", t("b_bar_title"), { className: "section-title" }));
-    barCard.appendChild(legend(arms.map(function (arm, idx) {
-      return { label: arm.id, swatch: "swatch-s" + ((idx % 5) + 1) };
-    })));
-    var barControls = el("div", { className: "filter-row" });
-    var barLabel = el("label", {}, [textEl("span", t("b_metric_label"))]);
-    var barSelect = el("select", { id: "b-bar-metric", "aria-label": t("b_metric_label") });
-    (vb.bar_metrics || []).forEach(function (m) {
-      var opt = el("option", { value: m, text: metricLabel(m) });
-      if (m === viewBState.barMetric) opt.selected = true;
-      barSelect.appendChild(opt);
-    });
-    barLabel.appendChild(barSelect);
-    barControls.appendChild(barLabel);
-    barCard.appendChild(barControls);
-    var barHost = el("div", { className: "chart-box" });
-    var barTableHost = el("div", {});
-    barCard.appendChild(barHost);
-    barCard.appendChild(barTableHost);
-    function renderBarChart() {
-      var metric = viewBState.barMetric;
-      if ((vb.bar_metrics || []).indexOf(metric) < 0) metric = "episode_reward";
-      var fmt = metricFormat(metric);
-      var items = arms.map(function (arm, idx) {
-        var mm = (arm.metrics || {})[metric] || {};
-        var isNa = !!mm.is_na;
-        var value = isNa ? null : mm.value;
-        var lo = isNa ? null : mm.ci_low;
-        var hi = isNa ? null : mm.ci_high;
-        return {
-          labelLines: splitArmLabel(arm.id),
-          value: value,
-          ciLow: lo,
-          ciHigh: hi,
-          series: (idx % 5) + 1,
-          tooltip: arm.id + " · " + metricLabel(metric) + ": " + fmtMetricValue(fmt, value) + " (95% CI " + fmtMetricValue(fmt, lo) + " – " + fmtMetricValue(fmt, hi) + ")"
-        };
-      });
-      drawVerticalBars(barHost, { items: items, fmt: fmt, ariaLabel: t("b_bar_title") + " — " + metricLabel(metric) });
-      clear(barTableHost);
-      var rows = arms.map(function (arm) {
-        var mm = (arm.metrics || {})[metric] || {};
-        var isNa = !!mm.is_na;
-        return [
-          arm.id,
-          fmtMetricValue(fmt, isNa ? null : mm.value),
-          fmtMetricValue(fmt, isNa ? null : mm.ci_low) + " – " + fmtMetricValue(fmt, isNa ? null : mm.ci_high)
-        ];
-      });
-      barTableHost.appendChild(buildTable({
-        id: "b-bar-caption",
-        caption: t("b_bar_table_caption") + " — " + metricLabel(metric),
-        columns: [
-          { label: t("b_table_arm") },
-          { label: t("b_table_value"), align: "right" },
-          { label: t("b_table_ci"), align: "right" }
-        ],
-        rows: rows,
-        rowHeaderIndex: 0
-      }));
-    }
-    barSelect.addEventListener("change", function () {
-      viewBState.barMetric = barSelect.value;
-      renderBarChart();
-    });
-    root.appendChild(card([barCard]));
-
-    // Forest plot section
-    var forestCard = el("div", { className: "stack" });
-    forestCard.appendChild(textEl("h2", t("b_forest_title"), { className: "section-title" }));
-    var forestControls = el("div", { className: "filter-row" });
-    var forestLabel = el("label", {}, [textEl("span", t("b_forest_metric"))]);
-    var forestSelect = el("select", { id: "b-forest-metric", "aria-label": t("b_forest_metric") });
-    (vb.forest_metrics || []).forEach(function (m) {
-      var opt = el("option", { value: m, text: metricLabel(m) });
-      if (m === viewBState.forestMetric) opt.selected = true;
-      forestSelect.appendChild(opt);
-    });
-    forestLabel.appendChild(forestSelect);
-    forestControls.appendChild(forestLabel);
-    forestCard.appendChild(forestControls);
-    var forestHost = el("div", { className: "chart-box" });
-    var forestTableHost = el("div", {});
-    forestCard.appendChild(forestHost);
-    forestCard.appendChild(forestTableHost);
-    function renderForest() {
-      var metric = viewBState.forestMetric;
-      if ((vb.forest_metrics || []).indexOf(metric) < 0) metric = "episode_reward";
-      var fmt = metricFormat(metric);
-      var order = vb.comparison_order || [];
-      var pairs = (vb.paired || []).filter(function (p) { return p.metric === metric; });
-      pairs.sort(function (x, y) {
-        var ix = order.indexOf(x.id);
-        var iy = order.indexOf(y.id);
-        if (ix < 0) ix = 999;
-        if (iy < 0) iy = 999;
-        if (ix !== iy) return ix - iy;
-        return String(x.id).localeCompare(String(y.id));
-      });
-      var rows = pairs.map(function (p) {
-        var valid = !p.na && p.diff !== null && p.diff !== undefined && isFinite(p.diff);
-        return {
-          label: comparisonLabel(p),
-          diff: valid ? p.diff : null,
-          lo: valid ? p.lo : null,
-          hi: valid ? p.hi : null,
-          tooltip: p.a + " − " + p.b + " · " + metricLabel(metric) + ": " + fmtMetricValue(fmt, p.diff) + " [" + fmtMetricValue(fmt, p.lo) + ", " + fmtMetricValue(fmt, p.hi) + "]"
-        };
-      });
-      drawForestPlot(forestHost, { rows: rows, fmt: fmt, ariaLabel: t("b_forest_title") + " — " + metricLabel(metric) });
-      clear(forestTableHost);
-      var tableRows = pairs.map(function (p) {
-        var valid = !p.na && p.diff !== null && p.diff !== undefined && isFinite(p.diff);
-        var excludes = valid && ((p.lo !== null && p.lo > 0) || (p.hi !== null && p.hi < 0));
-        var verdictNode = valid
-          ? badge(excludes ? t("b_excludes_zero") : t("b_crosses_zero"), excludes ? "ok" : "warn")
-          : badge("NA", "muted");
-        return [
-          comparisonLabel(p) + " (" + p.id + ")",
-          String(p.a || "—"),
-          String(p.b || "—"),
-          fmtSigned(fmt, valid ? p.diff : null),
-          "[" + fmtMetricValue(fmt, valid ? p.lo : null) + ", " + fmtMetricValue(fmt, valid ? p.hi : null) + "]",
-          verdictNode
-        ];
-      });
-      forestTableHost.appendChild(buildTable({
-        id: "b-forest-caption",
-        caption: t("b_forest_table_caption") + " — " + metricLabel(metric),
-        columns: [
-          { label: t("b_comparison") },
-          { label: t("b_arm_a") },
-          { label: t("b_arm_b") },
-          { label: t("b_diff"), align: "right" },
-          { label: t("b_ci"), align: "right" },
-          { label: t("b_verdict") }
-        ],
-        rows: tableRows,
-        rowHeaderIndex: 0
-      }));
-    }
-    forestSelect.addEventListener("change", function () {
-      viewBState.forestMetric = forestSelect.value;
-      renderForest();
-    });
-    root.appendChild(card([forestCard]));
-
-    // Heatmap section
-    var heatCard = el("div", { className: "stack" });
-    heatCard.appendChild(textEl("h2", t("b_heatmap_title"), { className: "section-title" }));
-    heatCard.appendChild(textEl("p", t("b_heatmap_note"), { className: "note-small" }));
+    container.appendChild(textEl("h3", tr(
+      "deepseek-flash 12 × 5 heatmap and 180-trajectory drill-down",
+      "deepseek-flash 12 × 5 热力图与 180 条轨迹钻取"
+    )));
+    container.appendChild(textEl("p", tr(
+      "Model " + scope.model_id + " · temperature " + scope.temperature + " · " + scope.scenario_count + " scenarios × " +
+      scope.seed_count + " seeds = " + scope.primary_episode_count + " primary trajectories (+" + scope.auxiliary_episode_count +
+      " auxiliary) · cost " + fmtUsd(scope.total_cost_usd, 2) + " / " + fmtUsd(scope.hard_stop_usd, 2) + " hard cap · blind overlap " +
+      scope.blind_group_overlap + ".",
+      "模型 " + scope.model_id + " · 温度 " + scope.temperature + " · " + scope.scenario_count + " 情景 × " +
+      scope.seed_count + " 个种子 = " + scope.primary_episode_count + " 条主轨迹（+" + scope.auxiliary_episode_count +
+      " 条辅助）· 成本 " + fmtUsd(scope.total_cost_usd, 2) + " / " + fmtUsd(scope.hard_stop_usd, 2) + " 硬上限 · 盲测重叠 " +
+      scope.blind_group_overlap + "。"
+    ), { className: "note-small num" }));
+    container.appendChild(textEl("p", tr(
+      "The heatmap shows 3-seed mean episode reward and perfect counts per scenario and arm. Click any cell for the three-seed drill-down; the full table below lists all 180 trajectories.",
+      "热力图展示每个情景与实验臂的 3 种子平均 episode reward 与 perfect 计数。点击任意单元格查看三个种子的钻取详情；下方完整表格列出全部 180 条轨迹。"
+    ), { className: "note-small" }));
     var episodeMap = {};
     eps.forEach(function (ep) {
       var key = ep.arm + "\u0000" + ep.scenario_id;
@@ -4446,49 +5978,93 @@ _JS = r"""
     Object.keys(episodeMap).forEach(function (key) {
       episodeMap[key].sort(function (a, b) { return Number(a.seed) - Number(b.seed); });
     });
-    var heatWrapper = el("div", {
+    var heatWrap = el("div", {
       className: "table-wrapper",
       tabindex: "0",
       role: "region",
-      "aria-labelledby": "b-heat-caption"
+      "aria-labelledby": "appendix-b-heat-caption"
     });
     var heatTable = document.createElement("table");
     heatTable.className = "heatmap-table";
     var heatCaption = document.createElement("caption");
-    heatCaption.id = "b-heat-caption";
-    heatCaption.textContent = t("b_heatmap_caption");
+    heatCaption.id = "appendix-b-heat-caption";
+    heatCaption.textContent = tr(
+      "Scenario × arm heatmap: 3-seed mean reward and perfect count",
+      "情景 × 实验臂热力图：3 种子平均 reward 与 perfect 计数"
+    );
     heatTable.appendChild(heatCaption);
-    var heatThead = document.createElement("thead");
-    var heatHeadRow = document.createElement("tr");
-    var cornerTh = document.createElement("th");
-    cornerTh.setAttribute("scope", "col");
-    cornerTh.textContent = "Scenario";
-    heatHeadRow.appendChild(cornerTh);
+    var thead = document.createElement("thead");
+    var headRow = document.createElement("tr");
+    var corner = document.createElement("th");
+    corner.setAttribute("scope", "col");
+    corner.textContent = "Scenario";
+    headRow.appendChild(corner);
     arms.forEach(function (arm) {
       var th = document.createElement("th");
       th.setAttribute("scope", "col");
-      th.appendChild(textEl("div", arm.id));
-      heatHeadRow.appendChild(th);
+      th.textContent = arm.id;
+      headRow.appendChild(th);
     });
-    heatThead.appendChild(heatHeadRow);
-    heatTable.appendChild(heatThead);
-    var heatTbody = document.createElement("tbody");
+    thead.appendChild(headRow);
+    heatTable.appendChild(thead);
+    var tbody = document.createElement("tbody");
     var cellButtons = {};
+    var drillHost = el("div", { className: "detail-panel" });
+    var selectedCell = null;
+    function renderDrill() {
+      clear(drillHost);
+      if (!selectedCell) {
+        drillHost.appendChild(textEl("p", tr("Select a heatmap cell to inspect all seeds.", "选择一个热力图单元格以查看全部种子。"), { className: "muted" }));
+        return;
+      }
+      var matches = episodeMap[selectedCell.arm + "\u0000" + selectedCell.scenario] || [];
+      drillHost.appendChild(textEl("h4", tr("Drill-down — ", "轨迹钻取 — ") + selectedCell.arm + " × " + selectedCell.scenario));
+      matches.forEach(function (ep) {
+        var seedCard = el("div", { className: "seed-card" });
+        seedCard.appendChild(el("div", { className: "seed-head" }, [
+          textEl("h4", "Seed " + ep.seed, { className: "seed-title" }),
+          badge("reward " + fmtRatio(ep.reward, 4), ep.perfect ? "ok" : "muted"),
+          badge("perfect: " + (ep.perfect ? tr("yes", "是") : tr("no", "否")), ep.perfect ? "ok" : "muted"),
+          badge(ep.domain, ep.domain === "materials" ? "accent" : "muted")
+        ]));
+        seedCard.appendChild(el("div", { className: "kv-list" }, [
+          kvRow("Stage-1 exact", ep.stage1_score_exact),
+          kvRow("Stage-2 exact", ep.stage2_score_exact),
+          kvRow("Tool calls", ep.tool_calls),
+          kvRow("Budget spent", ep.budget_spent),
+          kvRow("Total tokens", fmtInt(ep.total_tokens)),
+          kvRow("Cost (USD)", fmtUsd(ep.cost_usd, 4)),
+          kvRow("Latency (s)", fmtRatio(ep.latency_s, 2)),
+          kvRow("Failure categories", (ep.failure_categories || []).join(", ") || "—")
+        ]));
+        seedCard.appendChild(el("div", { className: "claims-grid" }, [
+          el("div", { className: "claim-block" }, [
+            textEl("div", "Stage-1 claims", { className: "claim-block-title" }),
+            claimsBadges(ep.stage1_claims)
+          ]),
+          el("div", { className: "claim-block" }, [
+            textEl("div", "Stage-2 claims", { className: "claim-block-title" }),
+            claimsBadges(ep.stage2_claims)
+          ])
+        ]));
+        drillHost.appendChild(seedCard);
+      });
+    }
     function selectCell(armId, scenarioId) {
-      viewBState.cell = { arm: armId, scenario: scenarioId };
+      selectedCell = { arm: armId, scenario: scenarioId };
       Object.keys(cellButtons).forEach(function (k) {
         if (k === armId + "\u0000" + scenarioId) cellButtons[k].classList.add("selected");
         else cellButtons[k].classList.remove("selected");
       });
-      renderDrilldown();
+      renderDrill();
     }
     scenarios.forEach(function (scn) {
-      var tr = document.createElement("tr");
+      var trEl = document.createElement("tr");
       var rowTh = document.createElement("th");
       rowTh.setAttribute("scope", "row");
       rowTh.appendChild(textEl("div", scn.id, { className: "mono" }));
       rowTh.appendChild(el("div", {}, [badge(scn.domain || "—", scn.domain === "materials" ? "accent" : "muted")]));
-      tr.appendChild(rowTh);
+      trEl.appendChild(rowTh);
       arms.forEach(function (arm) {
         var cellEps = episodeMap[arm.id + "\u0000" + scn.id] || [];
         var n = cellEps.length;
@@ -4513,91 +6089,125 @@ _JS = r"""
         btn.addEventListener("click", function () { selectCell(arm.id, scn.id); });
         cellButtons[arm.id + "\u0000" + scn.id] = btn;
         td.appendChild(btn);
-        tr.appendChild(td);
+        trEl.appendChild(td);
       });
-      heatTbody.appendChild(tr);
+      tbody.appendChild(trEl);
     });
-    heatTable.appendChild(heatTbody);
-    heatWrapper.appendChild(heatTable);
-    heatCard.appendChild(heatWrapper);
-    var drillHost = el("div", { className: "detail-panel" });
-    heatCard.appendChild(drillHost);
-    function renderDrilldown() {
-      clear(drillHost);
-      var cell = viewBState.cell;
-      if (!cell) {
-        drillHost.appendChild(textEl("p", t("b_drill_hint"), { className: "muted" }));
-        return;
-      }
-      var matches = episodeMap[cell.arm + "\u0000" + cell.scenario] || [];
-      drillHost.appendChild(textEl("h3", t("b_drill_title") + " — " + cell.arm + " × " + cell.scenario, { className: "subsection-title" }));
-      if (!matches.length) {
-        drillHost.appendChild(textEl("p", t("b_drill_hint"), { className: "muted" }));
-        return;
-      }
-      matches.forEach(function (ep) {
-        var seedCard = el("div", { className: "seed-card" });
-        seedCard.appendChild(el("div", { className: "seed-head" }, [
-          textEl("h4", "Seed " + ep.seed, { className: "seed-title" }),
-          badge(t("final_reward") + " " + fmtRatio(ep.reward, 4), ep.perfect ? "ok" : "muted"),
-          badge(t("perfect") + ": " + (ep.perfect ? t("yes") : t("no")), ep.perfect ? "ok" : "muted"),
-          badge(ep.domain, ep.domain === "materials" ? "accent" : "muted")
-        ]));
-        seedCard.appendChild(buildTable({
-          id: "b-seed-" + ep.arm + "-" + ep.scenario_id + "-" + ep.seed,
-          caption: ep.arm + " × " + ep.scenario_id + " · seed " + ep.seed,
-          columns: [{ label: t("d_table_metric") }, { label: t("b_table_value") }],
-          rows: episodeScalarRows(ep),
-          rowHeaderIndex: 0
-        }));
-        var claimsGrid = el("div", { className: "claims-grid" });
-        var c1 = el("div", { className: "claim-block" }, [
-          textEl("div", t("stage1_claims"), { className: "claim-block-title" }),
-          claimsBadges(ep.stage1_claims)
-        ]);
-        var c2 = el("div", { className: "claim-block" }, [
-          textEl("div", t("stage2_claims"), { className: "claim-block-title" }),
-          claimsBadges(ep.stage2_claims)
-        ]);
-        claimsGrid.appendChild(c1);
-        claimsGrid.appendChild(c2);
-        seedCard.appendChild(claimsGrid);
-        drillHost.appendChild(seedCard);
+    heatTable.appendChild(tbody);
+    heatWrap.appendChild(heatTable);
+    container.appendChild(heatWrap);
+    container.appendChild(drillHost);
+    if (arms.length && scenarios.length) selectCell(arms[0].id, scenarios[0].id);
+    else renderDrill();
+
+    // Full episode table
+    container.appendChild(textEl("h4", tr("All trajectories", "全部轨迹")));
+    var filterRow = el("div", { className: "filter-row" });
+    var searchInput = el("input", {
+      type: "search",
+      "aria-label": tr("Search trajectory", "搜索轨迹"),
+      placeholder: tr("Search scenario_id, arm or seed", "搜索 scenario_id、实验臂或种子")
+    });
+    var domainSelect = el("select", { "aria-label": tr("Domain filter", "领域过滤") });
+    [["all", tr("All domains", "全部领域")], ["materials", tr("Materials", "材料")], ["software", tr("Software", "软件")]].forEach(function (pair) {
+      domainSelect.appendChild(el("option", { value: pair[0], text: pair[1] }));
+    });
+    var armSelect = el("select", { "aria-label": tr("Arm filter", "实验臂过滤") });
+    armSelect.appendChild(el("option", { value: "all", text: tr("All arms", "全部实验臂") }));
+    arms.forEach(function (arm) {
+      armSelect.appendChild(el("option", { value: arm.id, text: arm.id }));
+    });
+    var countSpan = textEl("span", "", { className: "note-small num" });
+    filterRow.appendChild(el("label", { className: "control-group" }, [textEl("span", tr("Search", "搜索"), { className: "control-label" }), searchInput]));
+    filterRow.appendChild(el("label", { className: "control-group" }, [textEl("span", tr("Domain", "领域"), { className: "control-label" }), domainSelect]));
+    filterRow.appendChild(el("label", { className: "control-group" }, [textEl("span", "Arm", { className: "control-label" }), armSelect]));
+    filterRow.appendChild(countSpan);
+    container.appendChild(filterRow);
+    var tableHost = el("div", {});
+    container.appendChild(tableHost);
+    function renderEpisodeTable() {
+      var query = (searchInput.value || "").trim().toLowerCase();
+      var domain = domainSelect.value || "all";
+      var arm = armSelect.value || "all";
+      var filtered = eps.filter(function (ep) {
+        if (domain !== "all" && ep.domain !== domain) return false;
+        if (arm !== "all" && ep.arm !== arm) return false;
+        if (!query) return true;
+        var hay = (ep.scenario_id + " " + ep.arm + " seed " + ep.seed).toLowerCase();
+        return hay.indexOf(query) >= 0;
       });
+      countSpan.textContent = tr(
+        "Showing " + filtered.length + " of " + eps.length + " trajectories",
+        "显示 " + filtered.length + " / " + eps.length + " 条轨迹"
+      );
+      clear(tableHost);
+      tableHost.appendChild(buildTable({
+        id: "appendix-b-episodes-caption",
+        caption: tr(
+          "Full " + eps.length + "-trajectory table (deepseek-flash cross-harness comparison)",
+          "完整 " + eps.length + " 条轨迹明细表（deepseek-flash 跨框架对照）"
+        ),
+        columns: [
+          { label: "scenario_id", mono: true },
+          { label: tr("Domain", "领域") },
+          { label: "arm" },
+          { label: "Seed", align: "right" },
+          { label: "Reward", align: "right" },
+          { label: "Perfect" },
+          { label: "Stage-1", align: "right" },
+          { label: "Stage-2", align: "right" },
+          { label: "Tool calls", align: "right" },
+          { label: "Budget spent", align: "right" },
+          { label: "Tokens", align: "right" },
+          { label: "Cost (USD)", align: "right" },
+          { label: "Latency (s)", align: "right" },
+          { label: "Failures" }
+        ],
+        rows: filtered.map(function (ep) {
+          return [
+            ep.scenario_id,
+            ep.domain,
+            ep.arm,
+            ep.seed,
+            fmtRatio(ep.reward, 4),
+            ep.perfect ? tr("yes", "是") : tr("no", "否"),
+            ep.stage1_score_exact,
+            ep.stage2_score_exact,
+            ep.tool_calls,
+            ep.budget_spent,
+            fmtInt(ep.total_tokens),
+            fmtUsd(ep.cost_usd, 4),
+            fmtRatio(ep.latency_s, 2),
+            (ep.failure_categories || []).join(", ") || "—"
+          ];
+        }),
+        rowHeaderIndex: 0,
+        scroll: true
+      }));
     }
-    root.appendChild(card([heatCard]));
+    searchInput.addEventListener("input", renderEpisodeTable);
+    domainSelect.addEventListener("change", renderEpisodeTable);
+    armSelect.addEventListener("change", renderEpisodeTable);
+    renderEpisodeTable();
 
-    if (arms.length && scenarios.length) {
-      var defaultArm = viewBState.cell && episodeMap[viewBState.cell.arm + "\u0000" + viewBState.cell.scenario]
-        ? viewBState.cell.arm : arms[0].id;
-      var defaultScn = viewBState.cell && episodeMap[viewBState.cell.arm + "\u0000" + viewBState.cell.scenario]
-        ? viewBState.cell.scenario : scenarios[0].id;
-      selectCell(defaultArm, defaultScn);
-    } else {
-      renderDrilldown();
-    }
-
-    // Auxiliary table
     var aux = vb.auxiliary || [];
     if (aux.length) {
-      var auxCard = el("div", { className: "stack" });
-      auxCard.appendChild(textEl("h2", t("b_aux_title"), { className: "section-title" }));
-      auxCard.appendChild(buildTable({
-        id: "b-aux-caption",
-        caption: t("b_aux_caption"),
+      container.appendChild(textEl("h4", tr("Auxiliary intervention episodes", "辅助干预 episode")));
+      container.appendChild(buildTable({
+        id: "appendix-b-aux-caption",
+        caption: tr("Auxiliary intervention episodes kept outside the primary 180 trajectories", "与 180 条主轨迹分开记录的辅助干预 episode"),
         columns: [
-          { label: t("b_aux_type") },
-          { label: t("b_aux_episode") },
-          { label: t("b_aux_domain") },
-          { label: t("b_aux_harness") },
-          { label: t("stage1_score_exact") },
-          { label: t("stage2_score_exact") },
-          { label: t("b_aux_reward"), align: "right" },
-          { label: t("perfect") },
-          { label: t("tool_calls"), align: "right" },
-          { label: t("cost_usd"), align: "right" },
-          { label: t("latency_s"), align: "right" },
-          { label: t("b_aux_summary") }
+          { label: tr("Type", "类型") },
+          { label: "Episode", mono: true },
+          { label: tr("Domain / scenario", "领域 / 情景") },
+          { label: "Harness" },
+          { label: "Stage-1", align: "right" },
+          { label: "Stage-2", align: "right" },
+          { label: "Reward", align: "right" },
+          { label: "Perfect" },
+          { label: "Tool calls", align: "right" },
+          { label: "Cost (USD)", align: "right" },
+          { label: tr("Summary", "摘要") }
         ],
         rows: aux.map(function (a) {
           return [
@@ -4608,111 +6218,89 @@ _JS = r"""
             a.s1 || "—",
             a.s2 || "—",
             fmtRatio(a.r, 4),
-            a.p ? t("yes") : t("no"),
+            a.p ? tr("yes", "是") : tr("no", "否"),
             a.tc,
             fmtUsd(a.c, 4),
-            Number(a.l || 0).toFixed(2),
             a.summary || ""
           ];
         }),
-        rowHeaderIndex: 0
+        rowHeaderIndex: 0,
+        scroll: true
       }));
-      root.appendChild(card([auxCard]));
     }
-
-    container.appendChild(root);
-    renderBarChart();
-    renderForest();
   }
 
-  // -----------------------------------------------------------------------
-  // View C — P4.1 memory ablation
-  // -----------------------------------------------------------------------
-
-  function renderViewC(container) {
+  function renderAppendixC(container) {
     clear(container);
-    var vc = DATA.views ? DATA.views.C : null;
+    var vc = VIEWS.C;
     if (!vc) {
-      container.appendChild(emptyState("C", "recheck viz --out report.html --evidence-dir evidence --p41-dir evidence/P4.1/02"));
+      container.appendChild(emptyNote(tr("Dataset not loaded", "数据集未加载"), tr("Run recheck viz with --evidence-dir or --p41-dir.", "请使用 --evidence-dir 或 --p41-dir 生成报告。"), ""));
       return;
     }
-    var root = el("div", { className: "stack" });
     var scope = vc.scope || {};
-    var seedText = "seed 42";
-    if (scope.ablation_seed !== null && scope.ablation_seed !== undefined && Number(scope.ablation_seed) !== 42) {
-      seedText = "seed 42 · " + t("c_ablation_seed") + " " + scope.ablation_seed;
-    }
-    var scopeLine = t("c_scripted") + " · " + (scope.scenario_count || 0) + " " + t("c_scenarios") + " · " + seedText + " · " + (scope.dagmem_version || "dagmem 0.1.0") + " vs flat-log vs no-memory (" + t("c_not_llm") + ")";
-    root.appendChild(el("div", { className: "banner banner-info" }, [
-      textEl("div", t("c_scope_title"), { className: "banner-title" }),
-      textEl("p", scopeLine, { className: "num" }),
-      textEl("p", t("c_scope_note"), { className: "note-small" })
-    ]));
+    container.appendChild(textEl("h3", tr(
+      "Deterministic memory projection ablation (60 scenarios)",
+      "确定性记忆投影消融（60 情景）"
+    )));
+    container.appendChild(textEl("p", tr(
+      "Deterministic scripted harness · " + scope.scenario_count + " scenarios · ablation seed " + scope.ablation_seed +
+      " · " + (scope.dagmem_version || "dagmem 0.1.0") + " vs flat-log vs no-memory · scripted contract " +
+      (scope.contract_passed ? "passed" : "failed") + " (" + scope.contract_check_count + " checks) · not an LLM learning claim.",
+      "确定性脚本化 harness · " + scope.scenario_count + " 个情景 · 消融种子 " + scope.ablation_seed +
+      " · " + (scope.dagmem_version || "dagmem 0.1.0") + " 对比 flat-log 与 no-memory · 脚本契约" +
+      (scope.contract_passed ? "通过" : "失败") + "（" + scope.contract_check_count + " 项检查）· 非 LLM 学习结论。"
+    ), { className: "note-small num" }));
     var arms = vc.arms || [];
-    var chartCard = el("div", { className: "stack" });
-    chartCard.appendChild(textEl("h2", t("c_chart_title"), { className: "section-title" }));
-    chartCard.appendChild(legend(arms.map(function (arm, idx) {
-      return { label: arm.id, swatch: "swatch-s" + ((idx % 5) + 1) };
-    })));
-    var metricOptions = ["missed_recheck_rate", "recheck_recall", "recheck_precision", "mischange_rate", "injected_context_tokens_mean"];
+    var metricOptions = [
+      "missed_recheck_rate",
+      "recheck_recall",
+      "recheck_precision",
+      "mischange_rate",
+      "injected_context_tokens_mean"
+    ];
     var controls = el("div", { className: "filter-row" });
-    var label = el("label", {}, [textEl("span", t("c_metric"))]);
-    var select = el("select", { id: "c-metric", "aria-label": t("c_metric") });
+    var select = el("select", { id: "appendix-c-metric", "aria-label": tr("Metric", "指标") });
     metricOptions.forEach(function (m) {
-      var opt = el("option", { value: m, text: metricLabel(m) });
+      var opt = el("option", { value: m, text: m });
       if (m === viewCState.metric) opt.selected = true;
       select.appendChild(opt);
     });
-    label.appendChild(select);
-    controls.appendChild(label);
-    chartCard.appendChild(controls);
+    controls.appendChild(el("label", { className: "control-group" }, [textEl("span", tr("Metric", "指标"), { className: "control-label" }), select]));
+    container.appendChild(controls);
     var chartHost = el("div", { className: "chart-box" });
-    chartCard.appendChild(chartHost);
+    container.appendChild(chartHost);
     function renderCChart() {
       var metric = viewCState.metric;
       if (metricOptions.indexOf(metric) < 0) metric = "missed_recheck_rate";
-      var fmt = metricFormatP41(metric);
+      var isPct = metric !== "injected_context_tokens_mean";
       var items = arms.map(function (arm, idx) {
         var v = (arm.metrics || {})[metric];
         return {
           label: arm.id,
-          value: v,
-          ciLow: null,
-          ciHigh: null,
-          series: (idx % 5) + 1,
-          tooltip: arm.id + " · " + metricLabel(metric) + ": " + fmtMetricValue(fmt, v)
+          value: isFiniteNum(v) ? v : null,
+          display: isFiniteNum(v) ? (isPct ? fmtPct(v, 1) : fmtRatio(v, 1)) : "—",
+          cls: "fill-s" + ((idx % 5) + 1),
+          tooltip: arm.id + " · " + metric + ": " + (isFiniteNum(v) ? (isPct ? fmtPct(v, 1) : fmtRatio(v, 1)) : "—")
         };
       });
-      drawVerticalBars(chartHost, { items: items, fmt: fmt, ariaLabel: t("c_chart_title") + " — " + metricLabel(metric) });
+      drawHorizontalBars(chartHost, {
+        items: items,
+        axisFmt: isPct ? "pct" : "int",
+        left: 150,
+        width: 820,
+        ariaLabel: tr("Memory ablation metric comparison — ", "记忆消融指标对比 — ") + metric
+      });
     }
     select.addEventListener("change", function () {
       viewCState.metric = select.value;
       renderCChart();
     });
-    root.appendChild(card([chartCard]));
     renderCChart();
-    var tableRows = arms.map(function (arm) {
-      var m = arm.metrics || {};
-      return [
-        arm.id,
-        fmtPct(m.missed_recheck_rate, 1),
-        fmtPct(m.recheck_recall, 1),
-        fmtPct(m.recheck_precision, 1),
-        fmtPct(m.mischange_rate, 1),
-        fmtMetricValue("num1", m.injected_context_tokens_mean),
-        fmtMetricValue("int", m.true_positives),
-        fmtMetricValue("int", m.false_positives),
-        fmtMetricValue("int", m.false_negatives),
-        fmtMetricValue("int", m.truth_total),
-        fmtMetricValue("int", m.proposed_total),
-        fmtMetricValue("int", m.scenario_count)
-      ];
-    });
-    root.appendChild(card([buildTable({
-      id: "c-summary-caption",
-      caption: t("c_table_caption"),
+    container.appendChild(buildTable({
+      id: "appendix-c-caption",
+      caption: tr("Complete memory ablation summary (" + scope.scenario_count + " deterministic scenarios)", "完整记忆消融汇总表（" + scope.scenario_count + " 个确定性情景）"),
       columns: [
-        { label: t("c_arm") },
+        { label: "arm" },
         { label: "missed_recheck_rate", align: "right" },
         { label: "recheck_recall", align: "right" },
         { label: "recheck_precision", align: "right" },
@@ -4725,30 +6313,26 @@ _JS = r"""
         { label: "proposed_total", align: "right" },
         { label: "scenario_count", align: "right" }
       ],
-      rows: tableRows,
+      rows: arms.map(function (arm) {
+        var m = arm.metrics || {};
+        return [
+          arm.id,
+          fmtPct(m.missed_recheck_rate, 1),
+          fmtPct(m.recheck_recall, 1),
+          fmtPct(m.recheck_precision, 1),
+          fmtPct(m.mischange_rate, 1),
+          fmtRatio(m.injected_context_tokens_mean, 1),
+          fmtInt(m.true_positives),
+          fmtInt(m.false_positives),
+          fmtInt(m.false_negatives),
+          fmtInt(m.truth_total),
+          fmtInt(m.proposed_total),
+          fmtInt(m.scenario_count)
+        ];
+      }),
       rowHeaderIndex: 0,
       scroll: true
-    })]));
-    container.appendChild(root);
-  }
-
-  // -----------------------------------------------------------------------
-  // View D — P6.2 single-step RL loop & blind re-evaluation
-  // -----------------------------------------------------------------------
-
-  function decodeP62Side(side) {
-    if (!side) return null;
-    return {
-      reward: side.r,
-      perfect: side.p,
-      stage1_score_exact: side.s1,
-      stage2_score_exact: side.s2,
-      tool_calls: side.tc,
-      budget_spent: side.bs,
-      false_accept_cap_applied: side.cap,
-      stage1_claims: decodeClaims(side.c1),
-      stage2_claims: decodeClaims(side.c2)
-    };
+    }));
   }
 
   function shortDigest(digest) {
@@ -4759,228 +6343,104 @@ _JS = r"""
   }
 
   function formatSci(v) {
-    if (v === null || v === undefined || typeof v !== "number" || !isFinite(v)) return "—";
+    if (!isFiniteNum(v)) return "—";
     if (v === 0) return "0";
     if (Math.abs(v) < 0.001) return v.toExponential(2);
     return v.toFixed(6);
   }
 
-  function renderViewD(container) {
+  function renderAppendixD(container) {
     clear(container);
-    var vd = DATA.views ? DATA.views.D : null;
+    var vd = VIEWS.D;
     if (!vd) {
-      container.appendChild(emptyState("D", "recheck viz --out report.html --evidence-dir evidence --p62-dir evidence/P6.2/01"));
+      container.appendChild(emptyNote(tr("Dataset not loaded", "数据集未加载"), tr("Run recheck viz with --evidence-dir or --p62-dir.", "请使用 --evidence-dir 或 --p62-dir 生成报告。"), ""));
       return;
     }
-    var root = el("div", { className: "stack" });
     var scope = vd.scope || {};
-    var honesty = el("div", { className: "banner banner-warn" });
-    honesty.appendChild(textEl("div", t("d_honesty_title"), { className: "banner-title" }));
-    honesty.appendChild(textEl("p", t("d_honesty_line")));
-    var alloc = scope.allocated_gpu_count !== null && scope.allocated_gpu_count !== undefined ? scope.allocated_gpu_count : "—";
-    var totalGpu = scope.total_gpu_count !== null && scope.total_gpu_count !== undefined ? scope.total_gpu_count : "—";
-    honesty.appendChild(textEl("p", t("d_claim_scope") + ": " + (scope.claim_scope || "pipeline_operability_only_not_training_gain"), { className: "mono" }));
-    honesty.appendChild(textEl("p",
-      t("d_hardware") + ": " + alloc + " / " + totalGpu + " " + t("gpus_rtx3090") + " (" + (scope.host_alias || "gpu-baremetal-8x3090") + ")" +
-      " · " + t("d_backend") + ": " + (scope.backend || "—") + " / PyTorch DDP" +
-      " · " + t("d_steps") + ": max_steps=" + (scope.max_steps !== null && scope.max_steps !== undefined ? scope.max_steps : "—") +
-      " · " + t("d_groups") + ": " + (scope.admitted_groups !== null && scope.admitted_groups !== undefined ? scope.admitted_groups : "—") +
-      " · " + (scope.zero_variance_groups !== null && scope.zero_variance_groups !== undefined ? scope.zero_variance_groups : "—") + " " + t("d_zero_var"),
-      { className: "num" }));
-    if ((vd.honesty_notes || []).length) {
-      honesty.appendChild(textEl("p", t("d_notes_title"), { className: "note-small" }));
-      var ul = document.createElement("ul");
-      vd.honesty_notes.forEach(function (note) { ul.appendChild(textEl("li", note)); });
-      honesty.appendChild(ul);
-    }
-    root.appendChild(honesty);
-
-    // L14 erratum card
+    var proofs = vd.proofs || {};
     var erratum = vd.erratum || {};
-    var erratumCard = el("div", { className: "stack" });
-    erratumCard.appendChild(textEl("h2", t("d_erratum_title"), { className: "section-title" }));
-    erratumCard.appendChild(textEl("p", t("d_erratum_body"), { className: "note-small" }));
-    var validBase = erratum.valid_base;
-    var validStep = erratum.valid_step1;
-    function strictCell(perfect, valid, rate) {
-      if (perfect === null || perfect === undefined || valid === null || valid === undefined) return t("d_recompute_missing");
-      return perfect + "/" + valid + " = " + fmtPct(rate, 1) + " (" + fmtRatio(rate, 4) + ")";
-    }
-    var erratumRows = [
-      [
-        t("d_true_strict"),
-        strictCell(erratum.true_perfect_base, validBase, erratum.true_strict_base),
-        strictCell(erratum.true_perfect_step1, validStep, erratum.true_strict_step1),
-        t("d_true_strict_note")
-      ],
-      [
-        t("d_partial"),
-        (erratum.partial_base !== null && erratum.partial_base !== undefined ? erratum.partial_base + "/" + validBase : "—"),
-        (erratum.partial_step1 !== null && erratum.partial_step1 !== undefined ? erratum.partial_step1 + "/" + validStep : "—"),
-        t("d_partial_note")
-      ],
-      [
-        t("d_mean_reward"),
-        fmtRatio(erratum.mean_reward_base, 4),
-        fmtRatio(erratum.mean_reward_step1, 4),
-        t("d_mean_reward_note")
-      ],
-      [
-        t("d_unnecessary"),
-        fmtPct(erratum.unnecessary_base, 1),
-        fmtPct(erratum.unnecessary_step1, 1),
-        t("d_unnecessary_note")
-      ],
-      [
-        t("d_historical_alias"),
-        fmtRatio(erratum.historical_alias_base, 6),
-        fmtRatio(erratum.historical_alias_step1, 6),
-        t("d_historical_alias_note")
-      ]
+    container.appendChild(textEl("h3", tr(
+      "Single-step RL diagnostic: training admission, lineage proof and 350-episode explorer",
+      "单步 RL 链路诊断：训练准入、谱系证明与 350 条 episode 浏览器"
+    )));
+    container.appendChild(textEl("p", tr(
+      "claim_scope = " + (scope.claim_scope || "pipeline_operability_only_not_training_gain") + " · model " + scope.model_id +
+      " · " + scope.allocated_gpu_count + " / " + scope.total_gpu_count + " × " + (scope.gpu_model || "RTX 3090") +
+      " · backend " + (scope.backend || "—") + " · max_steps=" + scope.max_steps + " · admitted groups " + scope.admitted_groups +
+      " (" + scope.zero_variance_groups + " zero-variance) · blind scenarios " + scope.blind_scenario_count + ".",
+      "claim_scope = " + (scope.claim_scope || "pipeline_operability_only_not_training_gain") + " · 模型 " + scope.model_id +
+      " · " + scope.allocated_gpu_count + " / " + scope.total_gpu_count + " × " + (scope.gpu_model || "RTX 3090") +
+      " · 后端 " + (scope.backend || "—") + " · max_steps=" + scope.max_steps + " · 准入训练组 " + scope.admitted_groups +
+      "（" + scope.zero_variance_groups + " 组零方差）· 盲测情景 " + scope.blind_scenario_count + "。"
+    ), { className: "note-small num" }));
+    var proofRows = [
+      ["claim_scope", scope.claim_scope || "—"],
+      ["model_id", scope.model_id || "—"],
+      ["backend", scope.backend || "—"],
+      [tr("GPU allocation", "GPU 分配"), (scope.allocated_gpu_count !== undefined ? scope.allocated_gpu_count : "—") + " / " + (scope.total_gpu_count !== undefined ? scope.total_gpu_count : "—") + " × " + (scope.gpu_model || "—")],
+      ["max_steps", scope.max_steps !== undefined ? String(scope.max_steps) : "—"],
+      [tr("Admitted / zero-variance groups", "准入组 / 零方差组"), (scope.admitted_groups !== undefined ? scope.admitted_groups : "—") + " / " + (scope.zero_variance_groups !== undefined ? scope.zero_variance_groups : "—")],
+      ["grad_global_norm", fmtRatio(proofs.grad_global_norm, 4) + " (" + tr("all finite", "全部有限") + ": " + (proofs.grad_all_finite ? tr("yes", "是") : tr("no", "否")) + ")"],
+      [tr("Nonzero / total grad params", "非零 / 总梯度参数"), (proofs.grad_nonzero_param_count !== undefined ? proofs.grad_nonzero_param_count : "—") + " / " + (proofs.grad_total_param_count !== undefined ? proofs.grad_total_param_count : "—")],
+      ["pre_digest → post_digest", String(proofs.pre_digest || "—") + " → " + String(proofs.post_digest || "—")],
+      ["reload_matches_post_update", proofs.reload_matches_post_update ? tr("yes", "是") : tr("no", "否")],
+      ["param_count", proofs.param_count !== undefined ? fmtInt(proofs.param_count) : "—"],
+      ["masked_token_count / leaks", fmtInt(proofs.masked_token_count) + " / " + (proofs.masked_role_leak_count !== undefined ? proofs.masked_role_leak_count : "—")],
+      ["max_abs_logprob_diff", formatSci(proofs.max_abs_logprob_diff) + " (tolerance " + (proofs.alignment_tolerance !== undefined ? proofs.alignment_tolerance : "—") + ", passed: " + (proofs.alignment_passed ? tr("yes", "是") : tr("no", "否")) + ")"],
+      ["offline_regrade", String(proofs.offline_regrade_text || "—") + " (passed: " + (proofs.offline_regrade_passed ? tr("yes", "是") : tr("no", "否")) + ")"],
+      [tr("Recomputed strict pass (base → step_1)", "重算严格通过率（base → step_1）"), (erratum.true_perfect_base !== undefined ? erratum.true_perfect_base : "—") + "/" + (erratum.valid_base !== undefined ? erratum.valid_base : "—") + " → " + (erratum.true_perfect_step1 !== undefined ? erratum.true_perfect_step1 : "—") + "/" + (erratum.valid_step1 !== undefined ? erratum.valid_step1 : "—")],
+      [tr("Mean reward (base → step_1)", "平均奖励（base → step_1）"), fmtRatio(erratum.mean_reward_base, 4) + " → " + fmtRatio(erratum.mean_reward_step1, 4)]
     ];
-    erratumCard.appendChild(buildTable({
-      id: "d-erratum-caption",
-      caption: t("d_erratum_title"),
-      columns: [
-        { label: t("d_table_metric") },
-        { label: t("d_base"), align: "right" },
-        { label: t("d_step1"), align: "right" },
-        { label: t("d_note") }
-      ],
-      rows: erratumRows,
+    container.appendChild(textEl("h4", tr("Training admission and lineage proof verification table", "训练准入与谱系摘要核验表")));
+    container.appendChild(buildTable({
+      id: "appendix-d-proof-caption",
+      caption: tr("Training admission, optimizer step, checkpoint reload and offline regrade proofs", "训练准入、优化步、checkpoint 重载与离线重评分证明"),
+      columns: [{ label: tr("Item", "项目") }, { label: tr("Value", "值") }],
+      rows: proofRows,
       rowHeaderIndex: 0,
       scroll: true
     }));
-    root.appendChild(card([erratumCard]));
 
-    // Training proofs
-    var proofs = vd.proofs || {};
-    var proofCard = el("div", { className: "stack" });
-    proofCard.appendChild(textEl("h2", t("d_proofs_title"), { className: "section-title" }));
-    var proofGrid = el("div", { className: "kpi-grid" });
-    var gradValue = fmtRatio(proofs.grad_global_norm, 4);
-    var gradSub = t("d_finite") + "=" + (proofs.grad_all_finite ? t("yes") : t("no")) + " · " + t("d_nonzero") + " " +
-      (proofs.grad_nonzero_param_count !== null && proofs.grad_nonzero_param_count !== undefined ? proofs.grad_nonzero_param_count : "—") + "/" +
-      (proofs.grad_total_param_count !== null && proofs.grad_total_param_count !== undefined ? proofs.grad_total_param_count : "—");
-    proofGrid.appendChild(kpiCard(t("d_proof_grad"), gradValue, gradSub));
-    var paramValue = shortDigest(proofs.pre_digest) + " → " + shortDigest(proofs.post_digest);
-    var paramSub = t("d_reload_match") + "=" + (proofs.reload_matches_post_update ? t("yes") : t("no"));
-    if (proofs.param_count !== null && proofs.param_count !== undefined) {
-      paramSub += " · " + (Number(proofs.param_count) / 1e9).toFixed(2) + "B " + t("d_params");
-    }
-    proofGrid.appendChild(kpiCard(t("d_proof_params"), paramValue, paramSub));
-    proofGrid.appendChild(kpiCard(t("d_proof_logprob"), formatSci(proofs.max_abs_logprob_diff), t("d_tolerance") + " " + (proofs.alignment_tolerance !== null && proofs.alignment_tolerance !== undefined ? proofs.alignment_tolerance : "—") + " · " + t("d_passed") + "=" + (proofs.alignment_passed ? t("yes") : t("no"))));
-    proofGrid.appendChild(kpiCard(t("d_proof_mask"), proofs.masked_token_count !== null && proofs.masked_token_count !== undefined ? Number(proofs.masked_token_count).toLocaleString("en-US") : "—", t("d_leaks") + "=" + (proofs.masked_role_leak_count !== null && proofs.masked_role_leak_count !== undefined ? proofs.masked_role_leak_count : "—") + " · " + t("d_passed") + "=" + (proofs.masked_passed ? t("yes") : t("no"))));
-    proofGrid.appendChild(kpiCard(t("d_proof_regrade"), proofs.offline_regrade_text || "—", t("d_exact_all") + " · " + t("d_passed") + "=" + (proofs.offline_regrade_passed ? t("yes") : t("no"))));
-    proofCard.appendChild(proofGrid);
-    root.appendChild(card([proofCard]));
-
-    // Pre/post comparison charts
-    var chartMetrics = vd.chart_metrics || {};
-    var compareCard = el("div", { className: "stack" });
-    compareCard.appendChild(textEl("h2", t("d_compare_title"), { className: "section-title" }));
-    compareCard.appendChild(textEl("p", t("d_compare_note"), { className: "note-small" }));
-    compareCard.appendChild(legend([
-      { label: t("d_base"), swatch: "swatch-s1" },
-      { label: t("d_step1"), swatch: "swatch-s2" }
-    ]));
-    var chartGrid = el("div", { className: "chart-grid" });
-    var metricOrder = ["mean_reward", "strict_pass_rate", "false_accept_rate", "unnecessary_change_rate", "decidable_coverage"];
-    ["overall", "materials", "software"].forEach(function (scopeKey) {
-      var block = chartMetrics[scopeKey] || { base: {}, step1: {} };
-      var titleKey = scopeKey === "overall" ? "d_overall" : (scopeKey === "materials" ? "d_materials" : "d_software");
-      var count = block.episode_count;
-      var panel = el("div", { className: "diagram-card" });
-      panel.appendChild(textEl("h3", t(titleKey) + " (" + (count !== null && count !== undefined ? count : "—") + ")"));
-      var host = el("div", { className: "chart-box" });
-      panel.appendChild(host);
-      var items = metricOrder.map(function (m) {
-        return {
-          label: metricLabel(m),
-          base: (block.base || {})[m],
-          step1: (block.step1 || {})[m]
-        };
-      });
-      drawPairedHorizontalBars(host, { items: items, ariaLabel: t("d_compare_title") + " — " + t(titleKey) });
-      chartGrid.appendChild(panel);
-    });
-    compareCard.appendChild(chartGrid);
-    root.appendChild(card([compareCard]));
-
-    // Delta breakdown
-    var delta = vd.delta || {};
-    var deltaCard = el("div", { className: "stack" });
-    deltaCard.appendChild(textEl("h2", t("d_delta_title"), { className: "section-title" }));
-    deltaCard.appendChild(textEl("p", t("d_delta_caption"), { className: "note-small" }));
-    deltaCard.appendChild(legend([
-      { label: t("d_improved"), swatch: "swatch-good" },
-      { label: t("d_regressed"), swatch: "swatch-danger" },
-      { label: t("d_unchanged"), swatch: "swatch-neutral" }
-    ]));
-    var deltaHost = el("div", { className: "chart-box" });
-    var deltaGroups = [];
-    [["materials", "d_materials"], ["software", "d_software"], ["overall", "d_overall"]].forEach(function (pair) {
-      var block = delta[pair[0]];
-      if (!block) return;
-      deltaGroups.push({
-        label: t(pair[1]),
-        improved: block.improved || 0,
-        regressed: block.regressed || 0,
-        unchanged: block.unchanged || 0
-      });
-    });
-    drawDeltaBars(deltaHost, { groups: deltaGroups, ariaLabel: t("d_delta_title") });
-    deltaCard.appendChild(deltaHost);
-    root.appendChild(card([deltaCard]));
-
-    // Explorer
     var episodes = (vd.episodes || []).map(function (ep) {
       return {
         id: ep.id,
         domain: ep.d,
-        base: decodeP62Side(ep.b),
-        step1: decodeP62Side(ep.s),
+        base: decodeP62SideForExplorer(ep.b),
+        step1: decodeP62SideForExplorer(ep.s),
         delta: ep.delta
       };
     });
-    var explorerCard = el("div", { className: "stack" });
-    explorerCard.appendChild(textEl("h2", t("d_explorer_title"), { className: "section-title" }));
+    container.appendChild(textEl("h4", tr("350-episode pre/post explorer", "350 条 episode 前后对照浏览器")));
     var filters = el("div", { className: "filter-row" });
-    var domainLabel = el("label", {}, [textEl("span", t("d_filter_domain"))]);
-    var domainSelect = el("select", { id: "d-domain-filter" });
-    [["all", t("d_all")], ["materials", t("d_materials")], ["software", t("d_software")]].forEach(function (pair) {
+    var domainSelect = el("select", { id: "appendix-d-domain-filter", "aria-label": tr("Domain filter", "领域过滤") });
+    [["all", tr("All", "全部")], ["materials", tr("Materials", "材料")], ["software", tr("Software", "软件")]].forEach(function (pair) {
       var opt = el("option", { value: pair[0], text: pair[1] });
       if (viewDState.domain === pair[0]) opt.selected = true;
       domainSelect.appendChild(opt);
     });
-    domainLabel.appendChild(domainSelect);
-    filters.appendChild(domainLabel);
-    var changeLabel = el("label", {}, [textEl("span", t("d_filter_change"))]);
-    var changeSelect = el("select", { id: "d-change-filter" });
-    [["all", t("d_all")], ["improved", t("d_improved")], ["regressed", t("d_regressed")], ["unchanged", t("d_unchanged")]].forEach(function (pair) {
+    var changeSelect = el("select", { id: "appendix-d-change-filter", "aria-label": tr("Change filter", "变化过滤") });
+    [["all", tr("All", "全部")], ["improved", tr("Improved", "提升")], ["regressed", tr("Regressed", "退化")], ["unchanged", tr("Unchanged", "未变")]].forEach(function (pair) {
       var opt = el("option", { value: pair[0], text: pair[1] });
       if (viewDState.change === pair[0]) opt.selected = true;
       changeSelect.appendChild(opt);
     });
-    changeLabel.appendChild(changeSelect);
-    filters.appendChild(changeLabel);
-    var searchLabel = el("label", {}, [textEl("span", t("d_search"))]);
     var searchInput = el("input", {
       type: "search",
-      id: "d-search",
-      placeholder: t("d_search_placeholder"),
-      "aria-label": t("d_search"),
-      value: viewDState.search
+      id: "appendix-d-search",
+      placeholder: tr("e.g. software_base_0016", "例如 software_base_0016"),
+      "aria-label": tr("Search scenario_id", "搜索 scenario_id")
     });
-    searchLabel.appendChild(searchInput);
-    filters.appendChild(searchLabel);
+    searchInput.value = viewDState.search || "";
     var countSpan = textEl("span", "", { className: "note-small num" });
+    filters.appendChild(el("label", { className: "control-group" }, [textEl("span", tr("Domain", "领域"), { className: "control-label" }), domainSelect]));
+    filters.appendChild(el("label", { className: "control-group" }, [textEl("span", tr("Change", "变化"), { className: "control-label" }), changeSelect]));
+    filters.appendChild(el("label", { className: "control-group" }, [textEl("span", tr("Search", "搜索"), { className: "control-label" }), searchInput]));
     filters.appendChild(countSpan);
-    explorerCard.appendChild(filters);
+    container.appendChild(filters);
     var tableHost = el("div", {});
     var detailHost = el("div", { className: "detail-panel" });
-    explorerCard.appendChild(tableHost);
-    explorerCard.appendChild(detailHost);
+    container.appendChild(tableHost);
+    container.appendChild(detailHost);
     function filteredEpisodes() {
       var query = (viewDState.search || "").trim().toLowerCase();
       return episodes.filter(function (ep) {
@@ -4992,40 +6452,35 @@ _JS = r"""
     }
     function renderDetail(ep) {
       clear(detailHost);
-      detailHost.appendChild(textEl("h3", t("d_detail_title"), { className: "subsection-title" }));
+      detailHost.appendChild(textEl("h4", tr("Side-by-side episode detail", "Episode 并排详情")));
       if (!ep) {
-        detailHost.appendChild(textEl("p", t("d_no_selection"), { className: "muted" }));
+        detailHost.appendChild(textEl("p", tr("Select an episode row to inspect base versus step_1.", "请选择一行 episode 以查看 base 与 step_1 对照。"), { className: "muted" }));
         return;
       }
       var tone = ep.delta === "improved" ? "ok" : (ep.delta === "regressed" ? "danger" : "muted");
       detailHost.appendChild(el("div", { className: "seed-head" }, [
         textEl("span", ep.id, { className: "mono" }),
         badge(ep.domain, ep.domain === "materials" ? "accent" : "muted"),
-        badge(t("d_" + ep.delta), tone)
+        badge(ep.delta, tone)
       ]));
       var base = ep.base || {};
       var step1 = ep.step1;
-      function sideVal(side, key, formatter) {
-        if (!side) return "—";
-        return formatter(side[key]);
-      }
       var rows = [
-        [t("final_reward"), sideVal(base, "reward", function (v) { return fmtRatio(v, 4); }), sideVal(step1, "reward", function (v) { return fmtRatio(v, 4); })],
-        [t("perfect"), base.perfect ? t("yes") : t("no"), step1 ? (step1.perfect ? t("yes") : t("no")) : "—"],
-        [t("stage1_score_exact"), base.stage1_score_exact || "—", step1 ? (step1.stage1_score_exact || "—") : "—"],
-        [t("stage2_score_exact"), base.stage2_score_exact || "—", step1 ? (step1.stage2_score_exact || "—") : "—"],
-        [t("tool_calls"), String(base.tool_calls), step1 ? String(step1.tool_calls) : "—"],
-        [t("budget_spent"), String(base.budget_spent), step1 ? String(step1.budget_spent) : "—"],
-        [t("d_false_accept_cap"), base.false_accept_cap_applied ? t("yes") : t("no"), step1 ? (step1.false_accept_cap_applied ? t("yes") : t("no")) : "—"]
+        [tr("Final reward", "最终 reward"), fmtRatio(base.reward, 4), step1 ? fmtRatio(step1.reward, 4) : "—"],
+        [tr("Perfect", "Perfect"), base.perfect ? tr("yes", "是") : tr("no", "否"), step1 ? (step1.perfect ? tr("yes", "是") : tr("no", "否")) : "—"],
+        [tr("Stage-1 exact", "第一阶段精确得分"), base.stage1_score_exact || "—", step1 ? (step1.stage1_score_exact || "—") : "—"],
+        [tr("Stage-2 exact", "第二阶段精确得分"), base.stage2_score_exact || "—", step1 ? (step1.stage2_score_exact || "—") : "—"],
+        [tr("Tool calls", "工具调用数"), String(base.tool_calls), step1 ? String(step1.tool_calls) : "—"],
+        [tr("Budget spent", "预算消耗"), String(base.budget_spent), step1 ? String(step1.budget_spent) : "—"],
+        [tr("False-accept cap", "误通过上限"), base.false_accept_cap_applied ? tr("yes", "是") : tr("no", "否"), step1 ? (step1.false_accept_cap_applied ? tr("yes", "是") : tr("no", "否")) : "—"]
       ];
       detailHost.appendChild(buildTable({
-        id: "d-detail-caption",
-        caption: ep.id + " — " + t("d_base") + " vs " + t("d_step1"),
-        columns: [{ label: t("d_table_metric") }, { label: t("d_base") }, { label: t("d_step1") }],
+        id: "appendix-d-detail-caption",
+        caption: ep.id + " — Base vs Step 1",
+        columns: [{ label: tr("Metric", "指标") }, { label: "Base" }, { label: "Step 1" }],
         rows: rows,
         rowHeaderIndex: 0
       }));
-      var sideGrid = el("div", { className: "two-col" });
       function sideCard(title, side) {
         var block = el("div", { className: "claim-block" });
         block.appendChild(textEl("div", title, { className: "claim-block-title" }));
@@ -5033,48 +6488,54 @@ _JS = r"""
           block.appendChild(textEl("p", "—", { className: "muted" }));
           return block;
         }
-        block.appendChild(textEl("div", t("stage1_claims"), { className: "claim-block-title" }));
+        block.appendChild(textEl("div", "Stage-1 claims", { className: "claim-block-title" }));
         block.appendChild(claimsBadges(side.stage1_claims));
-        block.appendChild(textEl("div", t("stage2_claims"), { className: "claim-block-title" }));
+        block.appendChild(textEl("div", "Stage-2 claims", { className: "claim-block-title" }));
         block.appendChild(claimsBadges(side.stage2_claims));
         return block;
       }
-      sideGrid.appendChild(sideCard(t("d_base"), base));
-      sideGrid.appendChild(sideCard(t("d_step1"), step1));
-      detailHost.appendChild(sideGrid);
+      detailHost.appendChild(el("div", { className: "claims-grid" }, [
+        sideCard("Base", base),
+        sideCard("Step 1", step1)
+      ]));
     }
     function renderExplorer() {
       var filtered = filteredEpisodes();
-      countSpan.textContent = t("d_showing").replace("{shown}", String(filtered.length)).replace("{total}", String(episodes.length));
-      var selected = filtered.filter(function (ep) { return ep.id === viewDState.selectedId; })[0];
+      countSpan.textContent = tr(
+        "Showing " + filtered.length + " of " + episodes.length + " episodes",
+        "显示 " + filtered.length + " / " + episodes.length + " 条 episode"
+      );
+      var selected = null;
+      for (var i = 0; i < filtered.length; i++) {
+        if (filtered[i].id === viewDState.selectedId) { selected = filtered[i]; break; }
+      }
       if (!selected && filtered.length) {
         selected = filtered[0];
         viewDState.selectedId = selected.id;
       }
       if (!selected) viewDState.selectedId = null;
       clear(tableHost);
-      var rows = filtered.map(function (ep) { return ep; });
       tableHost.appendChild(buildTable({
-        id: "d-explorer-caption",
-        caption: t("d_explorer_caption"),
+        id: "appendix-d-explorer-caption",
+        caption: tr("Filtered 350-episode comparison; select a row to inspect base versus step_1", "筛选后的 350 条 episode 对照；选择任意行查看 base 与 step_1 详情"),
         scroll: true,
         columns: [
-          { label: "scenario_id" },
-          { label: t("d_filter_domain") },
-          { label: t("d_base") + " reward", align: "right" },
-          { label: t("d_step1") + " reward", align: "right" },
-          { label: t("d_delta"), align: "right" },
-          { label: t("d_change") },
-          { label: t("d_base") + " perfect" },
-          { label: t("d_step1") + " perfect" }
+          { label: "scenario_id", mono: true },
+          { label: tr("Domain", "领域") },
+          { label: "Base reward", align: "right" },
+          { label: "Step 1 reward", align: "right" },
+          { label: "Delta", align: "right" },
+          { label: tr("Change", "变化") },
+          { label: "Base perfect" },
+          { label: "Step 1 perfect" }
         ],
-        rows: rows.map(function (ep) {
+        rows: filtered.map(function (ep) {
           var base = ep.base || {};
           var step1 = ep.step1;
           var baseReward = Number(base.reward || 0);
           var stepReward = step1 ? Number(step1.reward || 0) : null;
           var deltaVal = step1 ? (stepReward - baseReward) : 0;
-          var deltaTone = ep.delta === "improved" ? "ok" : (ep.delta === "regressed" ? "danger" : "muted");
+          var tone = ep.delta === "improved" ? "ok" : (ep.delta === "regressed" ? "danger" : "muted");
           var btn = el("button", {
             type: "button",
             className: "link-button mono",
@@ -5091,18 +6552,18 @@ _JS = r"""
             fmtRatio(base.reward, 4),
             step1 ? fmtRatio(step1.reward, 4) : "—",
             step1 ? (deltaVal > 0 ? "+" : "") + deltaVal.toFixed(4) : "—",
-            badge(t("d_" + ep.delta), deltaTone),
-            base.perfect ? t("yes") : t("no"),
-            step1 ? (step1.perfect ? t("yes") : t("no")) : "—"
+            badge(ep.delta, tone),
+            base.perfect ? tr("yes", "是") : tr("no", "否"),
+            step1 ? (step1.perfect ? tr("yes", "是") : tr("no", "否")) : "—"
           ];
         }),
         rowHeaderIndex: 0,
         rowClass: function (rIdx) {
-          var ep = rows[rIdx];
+          var ep = filtered[rIdx];
           return ep && ep.id === viewDState.selectedId ? "row-selected" : "";
         },
         onRowClick: function (rIdx) {
-          var ep = rows[rIdx];
+          var ep = filtered[rIdx];
           if (!ep) return;
           viewDState.selectedId = ep.id;
           renderExplorer();
@@ -5122,76 +6583,209 @@ _JS = r"""
       viewDState.search = searchInput.value;
       renderExplorer();
     });
-    root.appendChild(card([explorerCard]));
-    container.appendChild(root);
     renderExplorer();
   }
 
   // -----------------------------------------------------------------------
-  // Event wiring & boot
+  // Static i18n, theme, appendix tabs, boot
   // -----------------------------------------------------------------------
 
-  tabButtons.forEach(function (tab) {
-    tab.addEventListener("click", function () {
-      activateView(tab.getAttribute("data-view"), false);
-    });
-  });
-
-  var tablist = document.getElementById("view-tablist");
-  if (tablist) {
-    tablist.addEventListener("keydown", function (event) {
-      var idx = tabButtons.indexOf(document.activeElement);
-      if (idx < 0) return;
-      var next = null;
-      if (event.key === "ArrowRight") next = (idx + 1) % tabButtons.length;
-      else if (event.key === "ArrowLeft") next = (idx - 1 + tabButtons.length) % tabButtons.length;
-      else if (event.key === "Home") next = 0;
-      else if (event.key === "End") next = tabButtons.length - 1;
-      if (next === null) return;
-      event.preventDefault();
-      activateView(tabButtons[next].getAttribute("data-view"), true);
+  function applyTheme() {
+    var root = document.documentElement;
+    if (THEME === "auto") {
+      root.style.colorScheme = "light dark";
+      root.removeAttribute("data-theme");
+    } else {
+      root.style.colorScheme = THEME;
+      root.setAttribute("data-theme", THEME);
+    }
+    Array.prototype.slice.call(document.querySelectorAll("[data-theme-target]")).forEach(function (btn) {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-theme-target") === THEME ? "true" : "false");
     });
   }
 
-  panelSections.forEach(function (panel) {
-    panel.addEventListener("beforematch", function () {
-      var view = panel.id.replace("panel-", "").toUpperCase();
-      activateView(view, false);
+  function applyStaticI18n() {
+    Array.prototype.slice.call(document.querySelectorAll("[data-i18n]")).forEach(function (node) {
+      var key = node.getAttribute("data-i18n");
+      var entry = STATIC[key];
+      if (entry) node.textContent = entry[LANG] || entry.en;
+      else if (key.indexOf("app_tab_") === 0) {
+        var v = key.slice(8).toUpperCase();
+        var base = VIEWS[v] ? key : key;
+        if (STATIC[base]) node.textContent = STATIC[base][LANG] || STATIC[base].en;
+      }
+    });
+    var enBtn = document.getElementById("lang-en");
+    var zhBtn = document.getElementById("lang-zh");
+    if (enBtn) enBtn.setAttribute("aria-pressed", LANG === "en" ? "true" : "false");
+    if (zhBtn) zhBtn.setAttribute("aria-pressed", LANG === "zh" ? "true" : "false");
+    var langGroup = document.getElementById("lang-group");
+    if (langGroup) langGroup.setAttribute("aria-label", tr("Display language", "界面语言"));
+    var themeGroup = document.getElementById("theme-group");
+    if (themeGroup) themeGroup.setAttribute("aria-label", tr("Theme", "主题"));
+    var nav = document.querySelector(".section-nav");
+    if (nav) nav.setAttribute("aria-label", tr("Report sections", "报告章节"));
+    var tablist = document.getElementById("appendix-tablist");
+    if (tablist) tablist.setAttribute("aria-label", tr("Appendix datasets", "附录数据集"));
+    document.documentElement.setAttribute("lang", LANG === "zh" ? "zh-CN" : "en");
+    document.documentElement.setAttribute("data-lang", LANG);
+  }
+
+  var appendixTabButtons = Array.prototype.slice.call(document.querySelectorAll("[data-appendix-view]"));
+  var appendixPanels = APPENDIX_VIEWS.map(function (v) {
+    return document.getElementById("appendix-panel-" + v.toLowerCase());
+  });
+
+  function availableAppendixViews() {
+    return APPENDIX_VIEWS.filter(function (v) { return !!VIEWS[v]; });
+  }
+
+  function ensureAppendixRendered(view) {
+    if (appendixState.rendered[view]) return;
+    var inner = document.getElementById("appendix-panel-" + view.toLowerCase() + "-inner");
+    if (!inner) return;
+    appendixState.rendered[view] = true;
+    if (view === "Q") renderAppendixQ(inner);
+    else if (view === "B") renderAppendixB(inner);
+    else if (view === "C") renderAppendixC(inner);
+    else if (view === "D") renderAppendixD(inner);
+  }
+
+  function activateAppendixTab(view, focus) {
+    var avail = availableAppendixViews();
+    if (avail.indexOf(view) < 0) return;
+    appendixState.active = view;
+    appendixTabButtons.forEach(function (btn) {
+      var on = btn.getAttribute("data-appendix-view") === view;
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.tabIndex = on ? 0 : -1;
+      if (on && focus) btn.focus();
+    });
+    appendixPanels.forEach(function (panel) {
+      if (!panel) return;
+      var v = panel.id.replace("appendix-panel-", "").toUpperCase();
+      if (v === view) panel.removeAttribute("hidden");
+      else panel.setAttribute("hidden", "until-found");
+    });
+    ensureAppendixRendered(view);
+  }
+
+  function setupAppendix() {
+    var avail = availableAppendixViews();
+    var tablist = document.getElementById("appendix-tablist");
+    var empty = document.getElementById("appendix-empty");
+    appendixTabButtons.forEach(function (btn) {
+      var v = btn.getAttribute("data-appendix-view");
+      if (avail.indexOf(v) < 0) btn.hidden = true;
+      else btn.hidden = false;
+    });
+    appendixPanels.forEach(function (panel) {
+      if (!panel) return;
+      var v = panel.id.replace("appendix-panel-", "").toUpperCase();
+      if (avail.indexOf(v) < 0) panel.setAttribute("hidden", "until-found");
+    });
+    if (!avail.length) {
+      if (tablist) tablist.hidden = true;
+      if (empty) {
+        empty.hidden = false;
+        empty.textContent = tr(
+          "No additional dataset is loaded in standalone mode. Pass --evidence-dir evidence or an explicit --ablation-dir to include appendix datasets.",
+          "独立模式未加载额外数据集。传入 --evidence-dir evidence 或显式 --ablation-dir 后可查看附录数据。"
+        );
+      }
+      appendixState.active = null;
+      return;
+    }
+    if (tablist) tablist.hidden = false;
+    if (empty) empty.hidden = true;
+    var initial = appendixState.active && avail.indexOf(appendixState.active) >= 0
+      ? appendixState.active
+      : avail[0];
+    activateAppendixTab(initial, false);
+  }
+
+  appendixTabButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      activateAppendixTab(btn.getAttribute("data-appendix-view"), false);
     });
   });
+
+  var appendixTablist = document.getElementById("appendix-tablist");
+  if (appendixTablist) {
+    appendixTablist.addEventListener("keydown", function (event) {
+      var visibleTabs = appendixTabButtons.filter(function (btn) { return !btn.hidden; });
+      var idx = visibleTabs.indexOf(document.activeElement);
+      if (idx < 0) return;
+      var next = null;
+      if (event.key === "ArrowRight") next = (idx + 1) % visibleTabs.length;
+      else if (event.key === "ArrowLeft") next = (idx - 1 + visibleTabs.length) % visibleTabs.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = visibleTabs.length - 1;
+      if (next === null) return;
+      event.preventDefault();
+      activateAppendixTab(visibleTabs[next].getAttribute("data-appendix-view"), true);
+    });
+  }
+
+  appendixPanels.forEach(function (panel) {
+    if (!panel) return;
+    panel.addEventListener("beforematch", function () {
+      var view = panel.id.replace("appendix-panel-", "").toUpperCase();
+      activateAppendixTab(view, false);
+    });
+  });
+
+  var appendixNavLink = document.querySelector(".nav-appendix");
+  if (appendixNavLink) {
+    appendixNavLink.addEventListener("click", function () {
+      var details = document.getElementById("technical-appendix");
+      if (details) details.open = true;
+    });
+  }
+
+  var appendixDetails = document.getElementById("technical-appendix");
+  if (appendixDetails) {
+    appendixDetails.addEventListener("toggle", function () {
+      if (appendixDetails.open && appendixState.active) {
+        ensureAppendixRendered(appendixState.active);
+      }
+    });
+  }
 
   Array.prototype.slice.call(document.querySelectorAll("[data-lang-target]")).forEach(function (btn) {
     btn.addEventListener("click", function () {
       var target = btn.getAttribute("data-lang-target");
       if (target === LANG) return;
-      if (viewAState.playing) stopViewAPlay();
+      stopHandoffPlay();
       LANG = target;
       applyStaticI18n();
-      rendered = {};
-      var container = document.getElementById("panel-" + activeView.toLowerCase() + "-inner");
-      if (container) {
-        rendered[activeView] = true;
-        if (activeView === "A") renderViewA(container);
-        else if (activeView === "B") renderViewB(container);
-        else if (activeView === "C") renderViewC(container);
-        else if (activeView === "D") renderViewD(container);
-      }
+      renderHeaderLede();
+      renderTasks();
+      renderHandoff();
+      renderAblation();
+      renderRl();
+      renderProvenance();
+      appendixState.rendered = {};
+      setupAppendix();
     });
   });
 
-  var themeBtn = document.getElementById("theme-toggle");
-  if (themeBtn) {
-    var themeOrder = ["auto", "light", "dark"];
-    themeBtn.addEventListener("click", function () {
-      var idx = themeOrder.indexOf(THEME);
-      THEME = themeOrder[(idx + 1) % themeOrder.length];
+  Array.prototype.slice.call(document.querySelectorAll("[data-theme-target]")).forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      THEME = btn.getAttribute("data-theme-target");
       applyTheme();
     });
-  }
+  });
 
   applyStaticI18n();
   applyTheme();
-  activateView("A", false);
+  renderHeaderLede();
+  renderTasks();
+  renderHandoff();
+  renderAblation();
+  renderRl();
+  renderProvenance();
+  setupAppendix();
 })();
 """
 
