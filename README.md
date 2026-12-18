@@ -28,6 +28,15 @@ access and no optional `verifiers`, `dagmem`, `SURE` or `torch` installation.
 >   key is held exclusively by the independent reviewer and never appears in the
 >   repository, evidence, logs or solver environment.
 
+## Key Findings & Three-Repo Integration
+
+1. **Integrating all three repositories is necessary; `dagmem` alone is not enough across both domains.** On 48 development tasks with Qwen2.5-7B-Instruct, `dagmem` alone reaches mean reward `0.3679`, below `flat_log` (`0.3804`), and triggers 35 budget violations in the software domain. Combining `verifiers + SURE + dagmem` raises mean reward to `0.4716` with 95% CIs strictly above zero against `bare`, `flat_log` and `dagmem`, cuts budget violations to 2, and reaches recheck precision and recall of `1.000`.
+2. **The stack solves selective rechecking and budget control, not small-model arithmetic.** The capability threshold is around 7B (1.5B and 3B models bottom out at Stage 1). In the materials domain `full_stack` lowers the unnecessary change rate to `0.0%`, but the 7B recomputation still has arithmetic drift: strict pass on materials remains `0/24`, while software rises from `0/23` to `9/23 = 39.1%`.
+3. **On `deepseek-flash`, memory clearly helps, while `dagmem` over `flat_log` touches zero on 12 tasks.** Paired differences are `+0.141 [+0.083, +0.191]` for `dagmem` versus `no_memory` and `+0.024 [0.000, +0.056]` for `dagmem` versus `flat_log`; Claude, Codex and Pi perform close to one another under `dagmem`.
+4. **Cross-harness handoff is verified; single-step RL proves pipeline operability only.** In the handoff replay, all `5/5` stale writes from the old executor are rejected by the lease epoch (`0` succeeded). The single-step RL diagnostic keeps strict pass rate at `0/350 → 0/350`; mean reward moves from `0.0081` to `0.1442` mainly through Stage 1 JSON formatting, while unnecessary changes worsen from `15.4%` to `66.7%`.
+
+The three repositories divide the work: `verifiers` provides the hard tool-budget gateway, independent judge and RL training environment, blocking passes without evidence but lacking cross-stage memory after Stage 1 is sealed; `dagmem` propagates upstream retraction and supersession over a directed acyclic dependency graph, clearly beating a flat log in the materials domain but still repeating checks and exhausting the budget in multi-file software engineering; `SURE` parses structured verification reports (JsonReport v3), detects case conflicts, and reuses old SHA-256 receipts for unchanged checks via content fingerprints so the limited budget goes to truly affected checks.
+
 ## Requirements
 
 - Python `3.12`

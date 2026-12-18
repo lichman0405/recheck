@@ -2022,6 +2022,8 @@ __CSS__
       <p class="eyebrow" data-i18n="eyebrow">__EYEBROW__</p>
       <h1 id="page-title">__HEADER_TITLE__</h1>
       <p class="lede" id="header-lede"></p>
+      <div id="header-conclusions" class="conclusions-section"></div>
+      <div id="header-integration" class="integration-section"></div>
     </header>
 
     <section class="narrative-section" id="section-tasks" aria-labelledby="heading-tasks">
@@ -2315,6 +2317,71 @@ h1 {
   color: var(--ink-muted);
   font-size: 1.05rem;
   line-height: 1.7;
+}
+
+.conclusions-section,
+.integration-section {
+  margin-top: 28px;
+}
+
+.conclusions-section > h2,
+.integration-section > h2 {
+  margin: 0 0 12px;
+  font-size: 1.12rem;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.conclusions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.integration-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.conclusion-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.conclusion-num {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+
+.conclusion-title {
+  margin: 0;
+  font-size: 0.98rem;
+  line-height: 1.4;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.conclusion-body {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.65;
+  color: var(--ink-muted);
+}
+
+@media (max-width: 720px) {
+  .conclusions-grid,
+  .integration-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .narrative-section {
@@ -4183,44 +4250,199 @@ _JS = r"""(function () {
   // -----------------------------------------------------------------------
 
   function renderHeaderLede() {
-    var host = document.getElementById("header-lede");
-    if (!host) return;
-    clear(host);
-    var first = tr(
-      "Recheck evaluates a two-stage task: initial judgments are sealed before an upstream report or code change arrives, and the agent must recheck only affected items within a hard tool budget, preserve unaffected items, and reject passes without valid evidence.",
-      "Recheck 评测一个两阶段任务：初始判断在上游报告或代码发生变更前被封存；智能体必须在硬工具预算下只复核受影响项、保留未受影响项，并拒绝没有有效证据的通过结论。"
-    );
-    var parts = [];
+    var ledeHost = document.getElementById("header-lede");
+    if (ledeHost) {
+      clear(ledeHost);
+      ledeHost.appendChild(document.createTextNode(tr(
+        "Recheck benchmarks selective verification after evidence changes: once Stage 1 decisions are sealed, an upstream report or source file changes, and the agent must recheck only affected items under a hard tool budget while preserving unaffected work and rejecting unverified passes.",
+        "Recheck 评测证据变更后的选择性复核能力：阶段 1 初始判断封存后，上游实验报告或源码发生变动，智能体须在硬工具预算下仅复核受影响项、保留未受影响项，并拒绝无有效证据的通过结论。"
+      )));
+    }
+
     var q = VIEWS.Q;
-    if (q && q.arm_metrics) {
-      var full = qArmSlice(q, "full_stack", "overall");
-      var bare = qArmSlice(q, "bare", "overall");
-      parts.push(tr(
-        "on " + q.scenario_count + " dev tasks with " + q.model_id + " (" + q.total_episodes + " trajectories), full_stack reached mean reward " + fmtRatio(full.mean_reward, 4) + " versus " + fmtRatio(bare.mean_reward, 4) + " for bare",
-        "在 " + q.scenario_count + " 道开发题、" + q.model_id + "（" + q.total_episodes + " 条轨迹）上，full_stack 平均奖励为 " + fmtRatio(full.mean_reward, 4) + "，bare 为 " + fmtRatio(bare.mean_reward, 4)
-      ));
-    } else {
-      parts.push(tr(
-        "the report includes a two-stage task walkthrough and a cross-harness handoff replay",
-        "报告包含两阶段任务示例与跨框架接续回放"
-      ));
-    }
     var a = VIEWS.A;
-    if (a && a.kpis) {
-      parts.push(tr(
-        "the handoff replay blocked " + a.kpis.stale_blocked + "/" + a.kpis.stale_total + " stale writes with " + a.kpis.stale_success + " succeeding",
-        "跨框架接续回放拦截了 " + a.kpis.stale_blocked + "/" + a.kpis.stale_total + " 次陈旧写入，" + a.kpis.stale_success + " 次成功"
-      ));
-    }
+    var b = VIEWS.B;
     var d = VIEWS.D;
-    if (d && d.erratum) {
-      parts.push(tr(
-        "a single-step RL diagnostic moved mean reward from " + fmtRatio(d.erratum.mean_reward_base, 4) + " to " + fmtRatio(d.erratum.mean_reward_step1, 4) + " while strict pass rate remained " + d.erratum.true_perfect_base + "/" + d.erratum.valid_base + " to " + d.erratum.true_perfect_step1 + "/" + d.erratum.valid_step1,
-        "单步 RL 链路诊断将平均奖励从 " + fmtRatio(d.erratum.mean_reward_base, 4) + " 提高到 " + fmtRatio(d.erratum.mean_reward_step1, 4) + "，严格通过率仍为 " + d.erratum.true_perfect_base + "/" + d.erratum.valid_base + " 到 " + d.erratum.true_perfect_step1 + "/" + d.erratum.valid_step1
-      ));
+    var cards = [];
+
+    if (q && q.arm_metrics) {
+      var dagOverall = qArmSlice(q, "dagmem", "overall");
+      var flatOverall = qArmSlice(q, "flat_log", "overall");
+      var fullOverall = qArmSlice(q, "full_stack", "overall");
+      var dagSoftware = qArmSlice(q, "dagmem", "software");
+      var matFull = qArmSlice(q, "full_stack", "materials");
+      var swFull = qArmSlice(q, "full_stack", "software");
+      var swBare = qArmSlice(q, "bare", "software");
+      var swDenom = validDenomQ(q, "software") || swFull.episode_count || 0;
+      var matDenom = validDenomQ(q, "materials") || matFull.episode_count || 0;
+      var swBarePerfect = isFiniteNum(swBare.perfect_episodes) ? swBare.perfect_episodes : 0;
+      var swFullPerfect = isFiniteNum(swFull.perfect_episodes) ? swFull.perfect_episodes : 0;
+      var matFullPerfect = isFiniteNum(matFull.perfect_episodes) ? matFull.perfect_episodes : 0;
+      var contrastTexts = [];
+      ["full_stack_minus_bare", "full_stack_minus_flat_log", "full_stack_minus_dagmem"].forEach(function (cid) {
+        var c = getQContrast(q, "all", cid, "mean_reward");
+        if (c) contrastTexts.push(fmtSigned(c.diff, 4) + " [" + fmtBound(c.ci_low, 4) + ", " + fmtBound(c.ci_high, 4) + "]");
+      });
+      cards.push({
+        title: tr(
+          "Integrating all three repositories is necessary; dagmem alone is not enough across both domains",
+          "三仓整合有效，且单独加 dagmem 不足以跨两域稳定胜出"
+        ),
+        body: tr(
+          "On " + q.scenario_count + " dev tasks, dagmem alone reaches mean reward " + fmtRatio(dagOverall.mean_reward, 4) +
+          ", below flat_log at " + fmtRatio(flatOverall.mean_reward, 4) + ", and triggers " + dagSoftware.budget_violations_total +
+          " budget violations in the software domain. Combining verifiers + SURE + dagmem raises mean reward to " +
+          fmtRatio(fullOverall.mean_reward, 4) + ", with 95% CIs strictly above zero against bare, flat_log and dagmem (" +
+          contrastTexts.join(" / ") + "); budget violations drop to " + fullOverall.budget_violations_total +
+          ", and recheck precision and recall are " + fmtRatio(fullOverall.recheck_precision, 3) + " and " +
+          fmtRatio(fullOverall.recheck_recall, 3) + ".",
+          "在 " + q.scenario_count + " 道开发题上，单用 dagmem 的总平均奖励为 " + fmtRatio(dagOverall.mean_reward, 4) +
+          "，未超过 flat_log 的 " + fmtRatio(flatOverall.mean_reward, 4) + "，且软件域触发 " + dagSoftware.budget_violations_total +
+          " 次预算违规；verifiers + SURE + dagmem 合用后总平均奖励升至 " + fmtRatio(fullOverall.mean_reward, 4) +
+          "，对 bare / flat_log / dagmem 的 95% CI 均严格大于 0（" + contrastTexts.join(" / ") + "），预算违规降至 " +
+          fullOverall.budget_violations_total + " 次，复核精确率与召回率分别为 " + fmtRatio(fullOverall.recheck_precision, 3) +
+          " 与 " + fmtRatio(fullOverall.recheck_recall, 3) + "。"
+        )
+      });
+      cards.push({
+        title: tr(
+          "The stack solves selective rechecking and budget control, not small-model arithmetic",
+          "框架解决选择性复核与预算卡口，解决不了小模型自身算术短板"
+        ),
+        body: tr(
+          "The capability threshold is around 7B: 1.5B and 3B models bottom out at Stage 1. In the materials domain, full_stack lowers unnecessary changes to " +
+          fmtPct(matFull.unnecessary_change_rate, 1) + ", but the 7B recomputation still shows arithmetic drift: strict pass on materials remains " +
+          matFullPerfect + "/" + matDenom + ", while software rises from " + swBarePerfect + "/" + swDenom + " to " +
+          swFullPerfect + "/" + swDenom + " = " + fmtPct(swFull.strict_pass_rate, 1) + ".",
+          "能力门槛在 7B 左右：1.5B / 3B 模型在阶段 1 即触底。材料域 full_stack 已把不必要改判压到 " +
+          fmtPct(matFull.unnecessary_change_rate, 1) + "，但 7B 重算新区间仍存在算术偏差：材料严格通过仍为 " +
+          matFullPerfect + "/" + matDenom + "，软件严格通过从 " + swBarePerfect + "/" + swDenom + " 升至 " +
+          swFullPerfect + "/" + swDenom + " = " + fmtPct(swFull.strict_pass_rate, 1) + "。"
+        )
+      });
     }
-    var second = tr("Measured results: ", "实测结果：") + parts.join(tr("; ", "；")) + tr(".", "。");
-    host.appendChild(document.createTextNode(first + " " + second));
+
+    if (b && (b.paired || []).length) {
+      var bNoMem = null;
+      var bFlat = null;
+      (b.paired || []).forEach(function (item) {
+        if (item.metric !== "episode_reward") return;
+        if (item.id === "dagmem_minus_no_memory") bNoMem = item;
+        if (item.id === "dagmem_minus_flat_log") bFlat = item;
+      });
+      if (bNoMem && bFlat) {
+        function bPairText(p) {
+          return fmtSigned(p.diff, 3) + " [" + fmtBound(p.lo, 3) + ", " + fmtBound(p.hi, 3) + "]";
+        }
+        var harnessParts = [];
+        [["claude__dagmem", "Claude"], ["codex__dagmem", "Codex"], ["pi__dagmem", "Pi"]].forEach(function (pair) {
+          (b.arms || []).forEach(function (arm) {
+            if (arm.id !== pair[0]) return;
+            var m = (arm.metrics || {}).episode_reward || {};
+            if (!m.is_na && isFiniteNum(m.value)) harnessParts.push(pair[1] + " " + fmtRatio(m.value, 3));
+          });
+        });
+        var bTasks = (b.scope && b.scope.scenario_count) || 12;
+        cards.push({
+          title: tr(
+            "On deepseek-flash, memory clearly helps, while dagmem over flat_log touches zero on 12 tasks",
+            "强 API 模型（deepseek-flash）证实历史记忆显著有效，但 12 题上单测 dagmem 对 flat_log 区间触零"
+          ),
+          body: tr(
+            "On " + bTasks + " tasks with deepseek-flash, dagmem beats no_memory by " + bPairText(bNoMem) +
+            " and flat_log by " + bPairText(bFlat) + " with the 95% CI lower bound touching zero; Claude / Codex / Pi under dagmem stay close (" +
+            harnessParts.join(", ") + ").",
+            "在 " + bTasks + " 题上，deepseek-flash 的 dagmem 相对 no_memory 的差值为 " + bPairText(bNoMem) +
+            "，相对 flat_log 为 " + bPairText(bFlat) + " 且 95% CI 下界触零；Claude / Codex / Pi 三框架在 dagmem 下表现接近（" +
+            harnessParts.join("、") + "）。"
+          )
+        });
+      }
+    }
+
+    if ((a && a.kpis) || (d && d.erratum)) {
+      var handoffPart = "";
+      var rlPart = "";
+      if (a && a.kpis) {
+        handoffPart = tr(
+          "In the cross-harness handoff replay, " + a.kpis.stale_blocked + "/" + a.kpis.stale_total +
+          " stale writes from the old executor are rejected by the lease epoch, with " + a.kpis.stale_success + " succeeding",
+          "跨框架接续回放中，旧执行者的 " + a.kpis.stale_blocked + "/" + a.kpis.stale_total +
+          " 次陈旧写入均被 epoch 租约拒绝，" + a.kpis.stale_success + " 次成功"
+        );
+      }
+      if (d && d.erratum) {
+        rlPart = tr(
+          "a single-step RL diagnostic keeps strict pass rate at " + d.erratum.true_perfect_base + "/" + d.erratum.valid_base +
+          " → " + d.erratum.true_perfect_step1 + "/" + d.erratum.valid_step1 + "; mean reward moves from " +
+          fmtRatio(d.erratum.mean_reward_base, 4) + " to " + fmtRatio(d.erratum.mean_reward_step1, 4) +
+          " mainly via Stage-1 JSON formatting, while unnecessary changes worsen from " +
+          fmtPct(d.erratum.unnecessary_base, 1) + " to " + fmtPct(d.erratum.unnecessary_step1, 1),
+          "单步 RL 诊断的严格通过率仍为 " + d.erratum.true_perfect_base + "/" + d.erratum.valid_base +
+          " → " + d.erratum.true_perfect_step1 + "/" + d.erratum.valid_step1 + "，平均奖励从 " +
+          fmtRatio(d.erratum.mean_reward_base, 4) + " 升至 " + fmtRatio(d.erratum.mean_reward_step1, 4) +
+          " 主要来自阶段 1 JSON 格式，不必要改判从 " + fmtPct(d.erratum.unnecessary_base, 1) + " 恶化至 " +
+          fmtPct(d.erratum.unnecessary_step1, 1)
+        );
+      }
+      var body04;
+      if (handoffPart && rlPart) body04 = handoffPart + tr(". ", "；") + rlPart + tr(".", "。");
+      else body04 = (handoffPart || rlPart) + tr(".", "。");
+      cards.push({
+        title: tr(
+          "Cross-harness handoff is verified; single-step RL proves pipeline operability only",
+          "跨框架可控接续已完全成立，单步 RL 仅证训练与复评链路可运行"
+        ),
+        body: body04
+      });
+    }
+
+    var conclHost = document.getElementById("header-conclusions");
+    if (conclHost) {
+      clear(conclHost);
+      if (cards.length) {
+        conclHost.appendChild(textEl("h2", tr("Key findings", "核心结论")));
+        var conclGrid = el("div", { className: "conclusions-grid" });
+        cards.forEach(function (card, idx) {
+          conclGrid.appendChild(el("article", { className: "conclusion-card" }, [
+            textEl("span", ("0" + (idx + 1)).slice(-2), { className: "conclusion-num" }),
+            textEl("h3", card.title, { className: "conclusion-title" }),
+            textEl("p", card.body, { className: "conclusion-body" })
+          ]));
+        });
+        conclHost.appendChild(conclGrid);
+      }
+    }
+
+    var intHost = document.getElementById("header-integration");
+    if (intHost) {
+      clear(intHost);
+      intHost.appendChild(textEl("h2", tr("Why three repositories are integrated", "为什么整合这三个仓库")));
+      var intGrid = el("div", { className: "integration-grid" });
+      [
+        {
+          name: "verifiers",
+          en: "verifiers owns the hard tool-budget gateway, the independent judge and the RL training environment. Used alone it blocks passes without evidence, but after Stage 1 is sealed the model has no cross-stage memory.",
+          zh: "verifiers：负责硬工具预算卡口、独立裁判与 RL 训练环境；单用它能拦住无证据误判，但阶段 1 封存后模型缺少跨阶段记忆。"
+        },
+        {
+          name: "dagmem",
+          en: "dagmem propagates upstream retraction and supersession events over a directed acyclic dependency graph to locate affected conclusions. Used alone it clearly beats a flat log in the materials domain, but on multi-file software engineering a dependency graph alone still repeats checks and exhausts the budget.",
+          zh: "dagmem：以有向无环依赖图传播上游撤回与取代事件，定位受波及结论；材料域单用即显著优于平面日志，但在多文件软件工程中仅靠依赖图仍会重复重跑检查耗尽预算。"
+        },
+        {
+          name: "SURE",
+          en: "SURE parses structured verification reports (JsonReport v3), detects case conflicts, and directly reuses old SHA-256 receipts of unchanged checks through content fingerprints, leaving the limited budget for checks that are truly affected.",
+          zh: "SURE：解析结构化校验报告（JsonReport v3）、检测大小写冲突，并用内容指纹把未变更检查的旧 SHA-256 回执直接复用，把有限预算留给真正受影响的检查。"
+        }
+      ].forEach(function (item) {
+        intGrid.appendChild(el("article", { className: "conclusion-card integration-card" }, [
+          textEl("h3", item.name, { className: "conclusion-title" }),
+          textEl("p", tr(item.en, item.zh), { className: "conclusion-body" })
+        ]));
+      });
+      intHost.appendChild(intGrid);
+    }
   }
 
   // -----------------------------------------------------------------------

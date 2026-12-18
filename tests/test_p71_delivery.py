@@ -1225,6 +1225,12 @@ def test_viz_standalone_cli_and_determinism(tmp_path: Path) -> None:
     assert 'id="technical-appendix"' in html
     assert 'id="section-tasks"' in html and 'id="section-handoff"' in html
     assert 'id="section-ablation"' in html and 'id="section-rl"' in html
+    assert 'id="header-conclusions"' in html
+    assert 'id="header-integration"' in html
+    header_js = html.split("function renderHeaderLede() {", 1)[1].split("// Task section:", 1)[0]
+    assert not re.search(r"\bP[0-7](?:\.[0-9]+)?\b", header_js)
+    for banned in ("要么", "极简", "点题", "反转", "高潮", "悬念", "重塑", "拆穿", "颠覆"):
+        assert banned not in header_js, banned
     for view in ("q", "b", "c", "d"):
         assert f'id="appendix-tab-{view}"' in html
         assert f'id="appendix-panel-{view}"' in html
@@ -2113,6 +2119,8 @@ def test_viz_full_evidence_four_views_and_xss_safety(tmp_path: Path) -> None:
     assert 'hidden="until-found"' in html
     assert 'role="tablist"' in html
     assert 'id="technical-appendix"' in html
+    assert 'id="header-conclusions"' in html
+    assert 'id="header-integration"' in html
     assert 'aria-selected="true" tabindex="0"' in html
     assert '<meta name="color-scheme" content="light dark">' in html
     visible = _visible_static_markup(html)
@@ -2460,6 +2468,8 @@ def test_viz_ablation_dir_auto_discovery_and_xss_safety(tmp_path: Path) -> None:
         assert "SHOULD_NOT_BE_EMBEDDED" not in html
         assert "<script>alert" not in html
         assert 'id="technical-appendix"' in html
+        assert 'id="header-conclusions"' in html
+        assert 'id="header-integration"' in html
         assert 'role="tablist"' in html
         assert 'hidden="until-found"' in html
         assert '<meta name="color-scheme" content="light dark">' in html
