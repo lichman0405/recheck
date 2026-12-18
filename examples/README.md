@@ -49,7 +49,7 @@ uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
 ```
 
 See [docs/CLI_REFERENCE.md](../docs/CLI_REFERENCE.md) for every flag and
-[docs/DELIVERY_V1.md](../docs/DELIVERY_V1.md) for the delivery contract.
+[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) for the system overview.
 
 ---
 
@@ -92,4 +92,4 @@ uv run --offline recheck viz --out "${TMPDIR:-/tmp}/recheck-viz-custom.html" \
   --p62-dir <training.rl_loop-out-dir> --p41-dir <p41-evidence-dir>
 ```
 
-全部参数见 [docs/CLI_REFERENCE.zh-CN.md](../docs/CLI_REFERENCE.zh-CN.md)，交付契约见 [docs/DELIVERY_V1.md](../docs/DELIVERY_V1.md)。
+全部参数见 [docs/CLI_REFERENCE.zh-CN.md](../docs/CLI_REFERENCE.zh-CN.md)，系统概览见 [docs/ARCHITECTURE.zh-CN.md](../docs/ARCHITECTURE.zh-CN.md)。

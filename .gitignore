@@ -18,3 +18,4 @@ htmlcov/
 node_modules/
 recheck_report*.html
 viz_out/
+recheck_experiments_viz*.html

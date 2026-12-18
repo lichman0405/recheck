@@ -1,6 +1,6 @@
 """Event-sourced dependency graph with independent visibility, validity, and recheck state.
 
-P1.2 implementation. See ``docs/DEPENDENCY_GRAPH_V1.md`` for the normative
+P1.2 implementation. See ``docs/ARCHITECTURE.md`` for the normative
 semantics. Core rules are pure functions over ordered graph events; the
 ``DependencyGraph`` class is a thin validated event accumulator around them.
 """
@@ -517,7 +517,7 @@ def _require_node(nodes: Mapping[str, dict[str, Any]], node_id: str) -> dict[str
 
 
 def scopes_overlap(scope_a: Mapping[str, Any] | None, scope_b: Mapping[str, Any] | None) -> bool:
-    """Conservative scope overlap rule (see docs/DEPENDENCY_GRAPH_V1.md)."""
+    """Conservative scope overlap rule (see docs/ARCHITECTURE.md)."""
     if scope_a is None or scope_b is None:
         return True
     if scope_a["domain"] != scope_b["domain"]:

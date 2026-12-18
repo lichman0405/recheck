@@ -1,6 +1,6 @@
 """Event-driven projector from the P1.1 ledger outbox onto real Rust dagmem.
 
-Design invariants (see docs/MEMORY_V1.md):
+Design invariants (see docs/ARCHITECTURE.md):
 
 1. The P1.1 ``Ledger`` is the sole source of truth. The projector's SQLite state
    (event<->dagmem mappings, independent visibility table, watermarks) is a

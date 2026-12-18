@@ -1,9 +1,9 @@
-# Recheck Architecture & Specification Map
+# Recheck Architecture
 
 > **Language**: English (this file) | [简体中文](ARCHITECTURE.zh-CN.md) | [README](../README.md) | [User Guide](USER_GUIDE.md) | [CLI Reference](CLI_REFERENCE.md) | [Examples](../examples/README.md)
 
 This document maps the layers of Recheck, the invariants that hold across
-layers, the source tree, and the 14 normative `docs/*_V1.md` specifications.
+layers, and the source tree.
 
 ## 1. System Architecture
 
@@ -18,7 +18,7 @@ layers, the source tree, and the 14 normative `docs/*_V1.md` specifications.
 |  recheck.training.lock      (prime-rl + verifiers stack lock, frozen config)      |
 |  recheck.training.admission (strict whole-group gate, 9 quarantine reason codes)  |
 |  recheck.training.lineage   (SQLite WAL lineage, revocation propagation, release) |
-|  recheck.training.rl_loop   (P6.2 single-step loop + eval-blind + strict metrics) |
+|  recheck.training.rl_loop   (single-step loop + eval-blind + strict metrics) |
 +-----------------------------------------------------------------------------------+
                                     ^
 +-----------------------------------------------------------------------------------+
@@ -73,10 +73,11 @@ upper-layer experiment code.
 
 The delivery layer also provides `recheck.delivery.viz` (`recheck viz` /
 `python -m recheck.delivery.viz`): a pure-standard-library + core-`recheck`
-renderer that reads the sanitized P7.1 example and optional P5.2 / P4.1 / P6.2
-artifacts read-only and emits one self-contained offline HTML file (inline CSS,
-inline SVG, inline JavaScript, sanitized script-escaped JSON, zero external
-URLs). View D recomputes true P6.2 `strict_pass_rate` from `outcome.perfect`
+renderer that reads the sanitized offline demo example and optional ablation /
+experiment / memory / RL artifacts read-only and emits one self-contained
+offline HTML file (inline CSS, inline SVG, inline JavaScript, sanitized
+script-escaped JSON, zero external URLs). The RL view recomputes true
+`strict_pass_rate` from `outcome.perfect`
 through `_recompute_p62_episode_pass_stats` rather than the historical aliased
 field, and generation fails closed if the output leak scan is non-zero.
 
@@ -145,29 +146,8 @@ src/
 │   ├── training/                   # lock.py, admission.py, lineage.py, p61_audit.py, rl_loop.py,
 │   │   └── configs/prime_rl_recheck_v1.toml
 │   ├── delivery/                   # repro_demo.py, viz.py, package.py, sanitize.py
-│   └── docs (repository docs/)     # 14 normative *_V1.md specs (see index below)
+│   └── docs (repository docs/)     # 6 core bilingual guides
 ├── recheck_materials/              # Verifiers native plugin package (RecheckMaterialsEnv/Taskset)
 examples/                           # runnable core-only offline scripts
 tests/                              # pytest suites; markers: verifiers, dagmem, sure
 ```
-
-## 4. Specification Index (`docs/*_V1.md`)
-
-Read these normative contracts when you need the exact rules or data schemas.
-
-| # | Specification | When to read it |
-|---|---|---|
-| 1 | [PROTOCOL_V1.md](PROTOCOL_V1.md) | You need the frozen v1.0.0 model fields, strict validation, canonical hashing, JSONL writer, or `recheck-split-v1` rules. |
-| 2 | [LEDGER_V1.md](LEDGER_V1.md) | You are using `Ledger` APIs, fault recovery, leases/epochs, budget semantics, outbox, or state-view rebuild. |
-| 3 | [DEPENDENCY_GRAPH_V1.md](DEPENDENCY_GRAPH_V1.md) | You are modeling evidence revisions, edge kinds, visibility/validity/recheck rules, or cursor-addressed history. |
-| 4 | [MATERIALS_ENV_V1.md](MATERIALS_ENV_V1.md) | You are authoring materials scenarios, sealing stages, calling the tool gateway, or understanding exact grader scoring. |
-| 5 | [VERIFIERS_RUNNER_V1.md](VERIFIERS_RUNNER_V1.md) | You are integrating the locked Verifiers build, native plugin, MCP toolset, Trace export, or offline cold rescore. |
-| 6 | [TAKEOVER_CONTROL_V1.md](TAKEOVER_CONTROL_V1.md) | You are using control commands, receipts, portable snapshots/diffs, handoff validation, or the simulated harness matrix. |
-| 7 | [HARNESS_LIVE_V1.md](HARNESS_LIVE_V1.md) | You are running real `claude`/`codex`/`pi` CLIs, capability preflight, the loopback gateway, MCP adapter, or redaction. |
-| 8 | [MEMORY_V1.md](MEMORY_V1.md) | You are using the memory interface, real `dagmem` projection, watermark lag guard, or three-arm ablation. |
-| 9 | [SOFTWARE_TASK_V1.md](SOFTWARE_TASK_V1.md) | You are working with SURE JsonReport v3, fixed-check receipts, repair contracts, reuse planning, or case sensitivity. |
-| 10 | [FROZEN_EVAL_V1.md](FROZEN_EVAL_V1.md) | You are running frozen datasets/splits, metrics, anti-cheat policies, false-accept caps, or the eval manifest. |
-| 11 | [EXPERIMENTS_V1.md](EXPERIMENTS_V1.md) | You are running real-model experiment sweeps, budget guards, paired bootstrap analysis, or offline recomputation. |
-| 12 | [TRAINING_ADMISSION_V1.md](TRAINING_ADMISSION_V1.md) | You are validating the training stack lock, group admission/quarantine, data lineage, or release gates. |
-| 13 | [TRAINING_RL_LOOP_V1.md](TRAINING_RL_LOOP_V1.md) | You are running the P6.2 train-step/eval-blind loop, alignment/mask proofs, checkpoint reload, or interpreting P6.2 metrics. |
-| 14 | [DELIVERY_V1.md](DELIVERY_V1.md) | You are reproducing the P7.1 demo, rendering the offline interactive `recheck viz` report, building the delivery package, or running leak scans. |

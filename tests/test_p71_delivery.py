@@ -879,17 +879,38 @@ def test_package_release_minimal_synthetic_evidence(tmp_path: Path) -> None:
 def test_readme_english_clean_directory_commands_and_no_optional_imports() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert not re.search(r"[一-鿿]", readme), "README.md must be 100% English"
-    assert "Quickstart: Clean-Directory Offline Reproduction" in readme
+    assert "Quickstart" in readme
     normalized_readme = " ".join(readme.split())
     for required in (
-        'uv sync --frozen --offline --python 3.12',
-        'uv sync --frozen --python 3.12',
-        'uv run --offline recheck doctor --json',
-        'uv run --offline pytest -m "not verifiers and not dagmem and not sure" -ra',
-        'uv run --offline python -m recheck.delivery.repro_demo --out-dir',
-        'uv run --offline recheck demo --out-dir',
         'git clone --no-local',
+        'uv sync --frozen --offline --python 3.12',
+        'uv run --offline recheck doctor --json',
+        'uv run --offline recheck demo --out-dir',
+        'uv run --offline recheck viz',
+        '--evidence-dir',
+        '--ablation-dir',
+        'uv run --offline pytest -m "not verifiers and not dagmem and not sure"',
+        'examples/01_custom_materials_scenario.py',
+        'examples/02_evaluate_custom_solver.py',
+        'examples/03_ledger_graph_and_handoff.py',
         'pipeline_operability_only_not_training_gain',
+        'strict_pass_rate',
+        'mean_reward',
+        '0/350',
+        '19/350',
+        '114/350',
+        '0.0081',
+        '0.1442',
+        '15.4%',
+        '66.7%',
+        '0.3037',
+        '0.3804',
+        '0.3679',
+        '0.4716',
+        '9/23',
+        'dagmem',
+        'SURE',
+        'verifiers',
         'multi-seed',
         'equal-budget',
         'public_test',
@@ -900,12 +921,30 @@ def test_readme_english_clean_directory_commands_and_no_optional_imports() -> No
         '182d43c2a183e61c00e229392b5f33935ac90b3038bbd093669597853caae7bf',
         'd1ae0e52b053716001b78e63da6acf3995129ac94bc5242da7eba144f40137ed',
         '3c9306d1962f4a8f06c5caf8567ed1d3fd5c505b4edf1a1f0492c77e5b67c6f5',
-        'limitations_and_known_issues.md',
         'Release and publication decisions belong to the user',
     ):
         assert required in normalized_readme, f"README missing: {required}"
     assert "/home/" not in readme and "/Users/" not in readme
-    leak = run_leak_scan([REPO_ROOT / "README.md", REPO_ROOT / "docs/DELIVERY_V1.md"])
+
+    docs_dir = REPO_ROOT / "docs"
+    docs_markdown = sorted(docs_dir.glob("*.md"))
+    assert [path.name for path in docs_markdown] == [
+        "ARCHITECTURE.md",
+        "ARCHITECTURE.zh-CN.md",
+        "CLI_REFERENCE.md",
+        "CLI_REFERENCE.zh-CN.md",
+        "USER_GUIDE.md",
+        "USER_GUIDE.zh-CN.md",
+    ]
+    doc_files = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "README.zh-CN.md",
+        REPO_ROOT / "LICENSE",
+        *docs_markdown,
+    ]
+    assert len(doc_files) == 9
+    assert all(path.is_file() for path in doc_files)
+    leak = run_leak_scan(doc_files, root=REPO_ROOT)
     assert leak["leak_count"] == 0, leak["hits"]
 
     allowed_roots = {
@@ -1040,16 +1079,20 @@ def test_bilingual_docs_exist_nonempty_and_links_valid() -> None:
     for token in ("US", "USER_GUIDE", "ARCHITECTURE", "CLI_REFERENCE"):
         assert token in english_readme and token in zh_readme
 
+    docs_markdown = sorted((REPO_ROOT / "docs").glob("*.md"))
+    assert len(docs_markdown) == 6
     markdown_files = [
         REPO_ROOT / "README.md",
         REPO_ROOT / "README.zh-CN.md",
-        *sorted((REPO_ROOT / "docs").glob("*.md")),
+        *docs_markdown,
         REPO_ROOT / "examples/README.md",
     ]
+    assert len(markdown_files) == 9
     link_pattern = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
     checked_links = 0
     for doc in markdown_files:
         text = doc.read_text(encoding="utf-8")
+        assert "_V1.md" not in text, f"stale internal spec reference in {doc.name}"
         for match in link_pattern.finditer(text):
             target = match.group(1).strip("<>")
             if target.startswith(("http://", "https://", "mailto:", "#")):
@@ -1062,12 +1105,14 @@ def test_bilingual_docs_exist_nonempty_and_links_valid() -> None:
             assert destination.exists(), f"broken relative link in {doc.name}: {target}"
     assert checked_links >= 80
 
-    # All 14 normative specs are indexed from both architecture documents.
+    # Both architecture documents point at the surviving bilingual guides, and
+    # all 9 Markdown files above are covered by the link check.
     arch_en = (REPO_ROOT / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
     arch_zh = (REPO_ROOT / "docs/ARCHITECTURE.zh-CN.md").read_text(encoding="utf-8")
-    for spec in sorted((REPO_ROOT / "docs").glob("*_V1.md")):
-        assert spec.name in arch_en, spec.name
-        assert spec.name in arch_zh, spec.name
+    for doc_name in ("USER_GUIDE.md", "CLI_REFERENCE.md", "ARCHITECTURE.zh-CN.md"):
+        assert doc_name in arch_en, doc_name
+    for doc_name in ("USER_GUIDE.zh-CN.md", "CLI_REFERENCE.zh-CN.md", "ARCHITECTURE.md"):
+        assert doc_name in arch_zh, doc_name
 
     # CLI reference mentions every documented module command and key flags.
     cli_en = (REPO_ROOT / "docs/CLI_REFERENCE.md").read_text(encoding="utf-8")
@@ -1113,6 +1158,7 @@ def test_all_docs_and_examples_pass_leak_scan() -> None:
     files = [
         REPO_ROOT / "README.md",
         REPO_ROOT / "README.zh-CN.md",
+        REPO_ROOT / "LICENSE",
         *sorted((REPO_ROOT / "docs").glob("*.md")),
         *sorted((REPO_ROOT / "examples").glob("*.md")),
         *sorted((REPO_ROOT / "examples").glob("*.py")),

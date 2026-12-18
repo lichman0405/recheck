@@ -1,8 +1,8 @@
-# Recheck 架构说明与规范索引
+# Recheck 架构说明
 
 > **语言**：简体中文（本文件） | [English](ARCHITECTURE.md) | [中文 README](../README.zh-CN.md) | [使用手册](USER_GUIDE.zh-CN.md) | [CLI 参考](CLI_REFERENCE.zh-CN.md) | [示例](../examples/README.md)
 
-本文说明 Recheck 的系统分层、跨层设计不变量、源码目录结构，以及 14 份规范文档 `docs/*_V1.md` 的阅读索引。
+本文说明 Recheck 的系统分层、跨层设计不变量与源码目录结构。
 
 ## 1. 系统架构图
 
@@ -17,7 +17,7 @@
 |  recheck.training.lock      (prime-rl + verifiers 栈锁定与冻结配置)               |
 |  recheck.training.admission (严格整组准入、9 类隔离原因码)                        |
 |  recheck.training.lineage   (SQLite WAL 血缘、撤销传播与发布门禁)                 |
-|  recheck.training.rl_loop   (P6.2 单步 RL 闭环 + eval-blind + 真实 strict 指标)   |
+|  recheck.training.rl_loop   (单步 RL 闭环 + eval-blind + 真实 strict 指标)   |
 +-----------------------------------------------------------------------------------+
                                     ^
 +-----------------------------------------------------------------------------------+
@@ -68,7 +68,7 @@
 
 数据自下而上流动：上层只消费不可变协议模型与账本/图原语；底层从不导入可选集成或上层实验代码。
 
-交付层还提供 `recheck.delivery.viz`（`recheck viz` / `python -m recheck.delivery.viz`）：仅依赖 Python 标准库 + 核心 `recheck`，只读加载脱敏 P7.1 示例与可选 ablation_qwen7b_4arm / P5.2 / P4.1 / P6.2 产物，输出单个自包含离线 HTML（内联 CSS、内联 SVG、内联 JavaScript、脱敏并脚本转义 JSON，零外部 URL）。视图 D 通过 `_recompute_p62_episode_pass_stats` 按 `outcome.perfect` 重算真实 P6.2 `strict_pass_rate`，不使用历史别名字段；若输出泄漏扫描非零则失败关闭。
+交付层还提供 `recheck.delivery.viz`（`recheck viz` / `python -m recheck.delivery.viz`）：仅依赖 Python 标准库 + 核心 `recheck`，只读加载脱敏离线演示示例与可选消融 / 实验 / 记忆 / RL 产物，输出单个自包含离线 HTML（内联 CSS、内联 SVG、内联 JavaScript、脱敏并脚本转义 JSON，零外部 URL）。RL 视图通过 `_recompute_p62_episode_pass_stats` 按 `outcome.perfect` 重算真实 `strict_pass_rate`，不使用历史别名字段；若输出泄漏扫描非零则失败关闭。
 
 ## 2. 核心设计不变量
 
@@ -114,24 +114,3 @@ src/
 examples/                           # 可运行的核心离线示例脚本
 tests/                              # pytest 测试；标记：verifiers、dagmem、sure
 ```
-
-## 4. 规范文档索引（`docs/*_V1.md`）
-
-需要精确规则或数据模式时，阅读下列规范契约：
-
-| # | 规范文档 | 何时阅读 |
-|---|---|---|
-| 1 | [PROTOCOL_V1.md](PROTOCOL_V1.md) | 需要冻结 v1.0.0 模型字段、严格校验、规范哈希、JSONL 写入器或 `recheck-split-v1` 规则时。 |
-| 2 | [LEDGER_V1.md](LEDGER_V1.md) | 使用 `Ledger` API、故障恢复、租约/epoch、预算语义、outbox 或状态视图重建时。 |
-| 3 | [DEPENDENCY_GRAPH_V1.md](DEPENDENCY_GRAPH_V1.md) | 建模证据修订、边类型、可见性/有效性/复核规则或游标历史回放时。 |
-| 4 | [MATERIALS_ENV_V1.md](MATERIALS_ENV_V1.md) | 编写材料场景、封存阶段、调用工具网关或理解精确 grader 评分时。 |
-| 5 | [VERIFIERS_RUNNER_V1.md](VERIFIERS_RUNNER_V1.md) | 集成锁定 Verifiers 构建、原生插件、MCP 工具集、Trace 导出或离线冷启动重评分时。 |
-| 6 | [TAKEOVER_CONTROL_V1.md](TAKEOVER_CONTROL_V1.md) | 使用控制命令、回执、可移植快照/差异、交接包校验或模拟 harness 矩阵时。 |
-| 7 | [HARNESS_LIVE_V1.md](HARNESS_LIVE_V1.md) | 运行真实 `claude`/`codex`/`pi` CLI、能力预检、回环网关、MCP 适配器或脱敏时。 |
-| 8 | [MEMORY_V1.md](MEMORY_V1.md) | 使用记忆接口、真实 `dagmem` 投影、水位滞后保护或三臂消融时。 |
-| 9 | [SOFTWARE_TASK_V1.md](SOFTWARE_TASK_V1.md) | 处理 SURE JsonReport v3、固定检查回执、修复契约、复用计划或大小写敏感性时。 |
-| 10 | [FROZEN_EVAL_V1.md](FROZEN_EVAL_V1.md) | 运行冻结数据集/切分、指标、反作弊策略、false-accept 封顶或评测 manifest 时。 |
-| 11 | [EXPERIMENTS_V1.md](EXPERIMENTS_V1.md) | 运行真实模型实验扫描、预算保护、配对 bootstrap 分析或离线重算表时。 |
-| 12 | [TRAINING_ADMISSION_V1.md](TRAINING_ADMISSION_V1.md) | 校验训练栈锁定、整组准入/隔离、数据血缘或发布门禁时。 |
-| 13 | [TRAINING_RL_LOOP_V1.md](TRAINING_RL_LOOP_V1.md) | 运行 P6.2 train-step/eval-blind 闭环、对齐/掩码证明、检查点重载或解读 P6.2 指标时。 |
-| 14 | [DELIVERY_V1.md](DELIVERY_V1.md) | 复现 P7.1 演示、渲染离线交互式 `recheck viz` 报告、构建交付包或执行泄漏扫描时。 |
