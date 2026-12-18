@@ -326,7 +326,7 @@ torchrun --nproc_per_node=4 --standalone -m recheck.training.rl_loop eval-blind 
   --out-dir <dir> --backend torch --local-files-only --checkpoint base --gpu-count 4
 ```
 
-P6.2 单步闭环只证明链路可运行，不构成训练收益证明。核心测试套件从不需要 GPU 训练。
+核心测试套件不需要 GPU 训练。
 
 ## 场景 7 — 交互式实验可视化（`recheck viz`）
 

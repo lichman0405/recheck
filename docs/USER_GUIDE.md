@@ -389,8 +389,7 @@ torchrun --nproc_per_node=4 --standalone -m recheck.training.rl_loop eval-blind 
   --out-dir <dir> --backend torch --local-files-only --checkpoint base --gpu-count 4
 ```
 
-The P6.2 single-step loop proves pipeline operability only; it does not
-establish a training gain. GPU training is never required for the core suite.
+GPU training is not required for the core test suite.
 
 ## Scenario 7 — Interactive Experiment Visualizer (`recheck viz`)
 
